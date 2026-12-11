@@ -123,14 +123,18 @@ def prompt_user(prompt_id: str) -> str:
 
 
 def watcher(prompt_id: str) -> Watcher:
-    """Watches ComfyUI's Cancel for the prompt `prompt_id`.
+    """Watches ComfyUI's Cancel for the prompt `prompt_id`."""
 
-    Up to 0.4x, Cancel sets one global flag that running nodes check. From ComfyUI 0.48, prompts
-    can run side by side: the global flag is set only for the prompt holding the turn, and a node
-    awaiting ZeroGen has given its turn up, so its prompt's own flag is read instead. Clearing
-    the global flag there would swallow another prompt's Cancel, so it's left alone.
-    """
-
+    # WORKAROUND (ComfyUI 0.48 Cancel). ComfyUI 0.18.1 runs one prompt at a time, and Cancel
+    # sets the global flag `model_management.processing_interrupted()` reads. ComfyUI 0.48.2
+    # runs prompts side by side: `POST /interrupt` marks each prompt's `PromptRun.interrupted`
+    # but sets the global flag only for the prompt holding the turn, and a node awaiting
+    # ZeroGen has given its turn up, so the global flag never comes and the wait runs to the
+    # end. `_prompt_run` reads the prompt's own flag from the executor instead; it leaves the
+    # global flag alone so it can't swallow another prompt's Cancel. Remove `_prompt_run` and go
+    # back to the global flag alone once every supported ComfyUI tells an awaiting node about
+    # Cancel: `test_cancel_cancels_the_run_in_zerogen` in tests/comfyui passing on the newest
+    # ComfyUI with `_prompt_run` returning None shows it does.
     def interrupted() -> bool:
         run = _prompt_run(prompt_id)
         if run is not None:
@@ -146,7 +150,8 @@ def watcher(prompt_id: str) -> Watcher:
 
 
 def _prompt_run(prompt_id: str) -> Any:
-    """ComfyUI 0.48's record of a running prompt, or None on a ComfyUI without one."""
+    """ComfyUI 0.48's record of a running prompt, or None on a ComfyUI without one (0.18.1).
+    Part of the ComfyUI 0.48 Cancel workaround in `watcher`."""
     interrupt_prompt = getattr(PromptServer.instance.prompt_queue, "interrupt_prompt", None)
     executor = getattr(interrupt_prompt, "__self__", None)
     for run in getattr(executor, "runs", ()):
