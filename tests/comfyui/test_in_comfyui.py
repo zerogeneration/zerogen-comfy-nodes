@@ -172,6 +172,9 @@ def test_routes_answer_per_user(comfy: Comfy) -> None:
     with comfy.http(alice) as http:
         account = http.get("/zerogen/account").json()
         assert account["signed_in"] is False and account["stub"] is True
+        assert account["warnings"] == []  # ComfyUI listens on 127.0.0.1 only
+        settings = http.post("/zerogen/settings", json={"on_cancel": "finish"}).json()
+        assert settings["settings"]["on_cancel"] == "finish"
         stored = http.post("/zerogen/key", json={"api_key": TEST_KEY})
         assert stored.status_code == 200 and TEST_KEY not in stored.text
         assert http.get("/zerogen/account").json()["credential"] == "api_key"

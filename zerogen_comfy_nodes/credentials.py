@@ -75,14 +75,14 @@ class CredentialStore:
         if env:
             return env
         try:
-            with _FILES:
+            with FILES:
                 return (self.folder(user) / "api-key").read_text(encoding="utf-8").strip() or None
         except FileNotFoundError:
             return None
 
     def store_api_key(self, user: str, key: str) -> None:
         """Keeps a pasted key. The caller ends any sign-in first (`signin.SignIns.store_key`)."""
-        _write_private(self.folder(user) / "api-key", key.strip())
+        write_private(self.folder(user) / "api-key", key.strip())
 
     def forget_api_key(self, user: str) -> bool:
         path = self.folder(user) / "api-key"
@@ -100,17 +100,17 @@ class CredentialStore:
         return value if isinstance(value, str) and value else None
 
     def set_organization(self, user: str, organization: str | None) -> None:
-        with _FILES:
+        with FILES:
             account = self._account(user)
             if organization:
                 account["organization"] = organization
             else:
                 account.pop("organization", None)
-            _write_private(self.folder(user) / "account.json", json.dumps(account))
+            write_private(self.folder(user) / "account.json", json.dumps(account))
 
     def _account(self, user: str) -> dict[str, object]:
         try:
-            with _FILES:
+            with FILES:
                 text = (self.folder(user) / "account.json").read_text(encoding="utf-8")
             value = json.loads(text)
         except (FileNotFoundError, ValueError):
@@ -118,15 +118,15 @@ class CredentialStore:
         return value if isinstance(value, dict) else {}
 
 
-_FILES = threading.RLock()
+FILES = threading.RLock()
 """Routes read and write these files from worker threads. One at a time: Windows refuses to
 replace a file that another thread has open, and a change reads before it writes."""
 
 
-def _write_private(path: Path, text: str) -> None:
+def write_private(path: Path, text: str) -> None:
     """Writes `text` readable only by its owner where the OS allows, replacing `path` at once.
     Each write has its own temporary file, so writes from two requests can't mix."""
-    with _FILES:
+    with FILES:
         _replace(path, text)
 
 

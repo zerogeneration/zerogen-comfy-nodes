@@ -38,6 +38,8 @@ const CSS = `
 .zg-muted{color:#9a9aa3;font-size:12.5px}
 .zg-body a{color:#a996ff}
 .zg-error{color:#ffb3b6}
+.zg-warn{border-color:#8a6a1c;color:#f3d28a}
+.zg-form{display:grid;grid-template-columns:150px 1fr;gap:10px 12px;align-items:center}
 .zg-btn{background:#2c2c33;border:1px solid #44444c;color:#eee;border-radius:8px;padding:8px 14px;font-size:13.5px;cursor:pointer}
 .zg-btn.primary{background:#7c5cff;border-color:#7c5cff;color:#fff;font-weight:600}
 .zg-row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
@@ -152,7 +154,9 @@ async function openAccount() {
   render(await call("/zerogen/account?fresh=1").catch((e) => ({ signed_in: false, error: { message: e.message } })));
 
   function render(account) {
-    return account.signed_in ? signedIn(account) : signedOut(account);
+    const warnings = (account.warnings || []).map((w) => h("div", { class: "zg-card zg-warn", role: "alert" }, w));
+    if (account.signed_in) signedIn(account); else signedOut(account);
+    dialog.body.prepend(...warnings);
   }
 
   function organizationSelect(organizations, selected) {
@@ -238,6 +242,7 @@ async function openAccount() {
       account.warning ? h("div", { class: "zg-card zg-error" }, account.warning.message) : null,
       h("div", { class: "zg-row" },
         h("button", { class: "zg-btn", onclick: () => dialog.close() }, "Done"),
+        h("button", { class: "zg-btn", onclick: () => openSettings() }, "Settings…"),
         account.credential === "env" ? h("span", { class: "zg-muted" }, "Unset ZEROGEN_API_KEY to use another credential.")
           : h("button", { class: "zg-btn", onclick: async () => {
             try { render(await call("/zerogen/signout", {})); } catch (e) { failed(e, () => openAccount()); }
@@ -245,10 +250,65 @@ async function openAccount() {
   }
 }
 
+async function openSettings() {
+  open?.close();
+  const dialog = (open = modal("ZeroGen settings"));
+  dialog.onClose.push(() => { open = null; });
+  let loaded;
+  try { loaded = await call("/zerogen/settings"); }
+  catch (e) { dialog.body.replaceChildren(h("div", { class: "zg-card zg-error" }, e.message)); return; }
+  const { settings, defaults } = loaded;
+  const money = (value) => h("input", { class: "zg-input", type: "number", min: "0.01", step: "0.01", value: String(value) });
+  const text = (value, placeholder) => h("input", { class: "zg-input", type: "text", value: value ?? "", placeholder, spellcheck: "false" });
+  const fields = {
+    "cap_usd.image": money(settings.cap_usd.image),
+    "cap_usd.video": money(settings.cap_usd.video),
+    on_cancel: h("select", { class: "zg-input" },
+      h("option", { value: "cancel", selected: settings.on_cancel === "cancel" }, "Cancel the ZeroGen run"),
+      h("option", { value: "finish", selected: settings.on_cancel === "finish" }, "Let it finish in ZeroGen")),
+    project: text(settings.project, "Default: the organization's (or the sandbox)"),
+    folder: text(settings.folder, "Default: Unfiled"),
+  };
+  const message = h("div", { class: "zg-muted" });
+  const row = (label, name, hint) => [h("label", {}, label), h("div", {}, fields[name], hint ? h("div", { class: "zg-muted" }, hint) : null)];
+  const save = async () => {
+    const value = (name) => fields[name].value.trim();
+    try {
+      await call("/zerogen/settings", {
+        cap_usd: { image: Number(value("cap_usd.image")), video: Number(value("cap_usd.video")) },
+        on_cancel: value("on_cancel"),
+        project: value("project") || null,
+        folder: value("folder") || null,
+      });
+      message.className = "zg-muted";
+      message.textContent = "Saved.";
+    } catch (e) {
+      message.className = "zg-error";
+      message.textContent = e.message;
+    }
+  };
+  dialog.body.replaceChildren(
+    h("div", { class: "zg-form" },
+      ...row("Image cap, USD", "cap_usd.image", `Default $${defaults.cap_usd.image.toFixed(2)} per run. A node's own cap wins.`),
+      ...row("Video cap, USD", "cap_usd.video", `Default $${defaults.cap_usd.video.toFixed(2)} per run.`),
+      ...row("ComfyUI's Cancel", "on_cancel", "Outputs a provider already finished are kept and charged either way."),
+      ...row("Default project ID", "project", "Where results go when a node names none, such as from scripts."),
+      ...row("Default folder ID", "folder", null)),
+    message,
+    h("div", { class: "zg-row" },
+      h("button", { class: "zg-btn primary", onclick: save }, "Save"),
+      h("button", { class: "zg-btn", onclick: () => openAccount() }, "Account…"),
+      h("button", { class: "zg-btn", onclick: () => dialog.close() }, "Close")),
+    h("div", { class: "zg-muted" }, "These settings are yours on this ComfyUI server, for this API address."));
+}
+
 app.registerExtension({
   name: "zerogen.comfy-nodes",
-  commands: [{ id: "zerogen.account", label: "ZeroGen: Account", icon: "pi pi-user", function: () => openAccount() }],
-  menuCommands: [{ path: ["Extensions", "ZeroGen"], commands: ["zerogen.account"] }],
+  commands: [
+    { id: "zerogen.account", label: "ZeroGen: Account", icon: "pi pi-user", function: () => openAccount() },
+    { id: "zerogen.settings", label: "ZeroGen: Settings", icon: "pi pi-cog", function: () => openSettings() },
+  ],
+  menuCommands: [{ path: ["Extensions", "ZeroGen"], commands: ["zerogen.account", "zerogen.settings"] }],
   actionBarButtons: [{ icon: "pi pi-user", label: "ZeroGen", tooltip: "ZeroGen account", onClick: () => openAccount() }],
   setup() {
     document.head.append(h("style", { id: "zerogen-css" }, CSS));

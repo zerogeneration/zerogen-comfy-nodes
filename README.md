@@ -33,6 +33,25 @@ trusted artists; it doesn't keep them apart. Scripts that queue prompts send
 
 `ZEROGEN_BASE_URL` chooses the API address; production is the default.
 
+ComfyUI has no sign-in of its own, so anyone who can reach it can run models on
+your account. The account dialog warns when ComfyUI listens beyond this
+machine, allows cross-site requests, or is reached over the network.
+
+## Settings
+
+Open **ZeroGen: Settings**, or **Settings…** in the account dialog. Each
+ComfyUI user has their own settings for each API address:
+
+| Setting | Default |
+| --- | --- |
+| Cost cap per image run | USD 2 |
+| Cost cap per video run | USD 10 |
+| ComfyUI's Cancel | cancels the ZeroGen run; or let it finish in ZeroGen |
+| Default project and folder | the organization's default project (a test credential's sandbox), Unfiled |
+
+A node's own cap overrides the setting. The defaults are in
+`zerogen_comfy_nodes/settings.py`.
+
 ## Development
 
 ```sh

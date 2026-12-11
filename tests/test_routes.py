@@ -14,7 +14,8 @@ from aiohttp.test_utils import TestClient, TestServer
 from tests.support import TEST_KEY
 from zerogen_comfy_nodes.account import Account
 from zerogen_comfy_nodes.credentials import UnknownUser
-from zerogen_comfy_nodes.routes import add_routes
+from zerogen_comfy_nodes.routes import RouteContext, add_routes
+from zerogen_comfy_nodes.settings import SettingsStore
 from zerogen_comfy_nodes.stub import StubApi
 
 Scenario = Callable[[TestClient], Awaitable[None]]
@@ -30,7 +31,13 @@ def request_user(request: web.Request) -> str:
 def serve(account: Account, scenario: Scenario) -> None:
     async def main() -> None:
         routes = web.RouteTableDef()
-        add_routes(routes, account, request_user)
+        context = RouteContext(
+            account=account,
+            settings=SettingsStore(account.credentials),
+            request_user=request_user,
+            warnings=lambda request: ["a warning"],
+        )
+        add_routes(routes, context)
         app = web.Application()
         app.add_routes(routes)
         async with TestClient(TestServer(app)) as client:
@@ -98,5 +105,30 @@ def test_refusals_are_json(account: Account) -> None:
         assert missing.status == 404
         not_json = await client.post("/zerogen/key", data="{")
         assert not_json.status == 400
+
+    serve(account, scenario)
+
+
+def test_the_account_carries_the_exposure_warnings(account: Account) -> None:
+    async def scenario(client: TestClient) -> None:
+        assert (await body(await client.get("/zerogen/account")))["warnings"] == ["a warning"]
+
+    serve(account, scenario)
+
+
+def test_settings_round_trip(account: Account) -> None:
+    async def scenario(client: TestClient) -> None:
+        first = await body(await client.get("/zerogen/settings"))
+        assert first["settings"] == first["defaults"]
+        assert first["defaults"]["cap_usd"] == {"image": 2.0, "video": 10.0}
+        changed = await body(
+            await client.post("/zerogen/settings", json={"cap_usd": {"video": 4.5}})
+        )
+        assert changed["settings"]["cap_usd"] == {"image": 2.0, "video": 4.5}
+        refused = await client.post("/zerogen/settings", json={"on_cancel": "explode"})
+        assert refused.status == 400
+        assert (await body(refused))["error"]["param"] == "on_cancel"
+        other = await body(await client.get("/zerogen/settings", headers={"comfy-user": "bob_2"}))
+        assert other["settings"]["cap_usd"]["video"] == 10.0
 
     serve(account, scenario)

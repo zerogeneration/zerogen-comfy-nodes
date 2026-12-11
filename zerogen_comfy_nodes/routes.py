@@ -9,15 +9,26 @@ from __future__ import annotations
 import asyncio
 import functools
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from typing import Any
 
 from aiohttp import web
 
 from .account import Account, AccountError
 from .credentials import UnknownUser
+from .settings import DEFAULTS, InvalidSettings, SettingsStore
 
-RequestUser = Callable[[web.Request], str]
 Handler = Callable[[web.Request], Awaitable[web.StreamResponse]]
+
+
+@dataclass(frozen=True)
+class RouteContext:
+    account: Account
+    settings: SettingsStore
+    request_user: Callable[[web.Request], str]
+    """The ComfyUI user a request comes from; raises `UnknownUser`."""
+    warnings: Callable[[web.Request], list[str]]
+    """What to tell the person about who else can reach ComfyUI."""
 
 
 def error(status: int, code: str, message: str) -> web.Response:
@@ -41,16 +52,44 @@ def _refusals(handler: Handler) -> Handler:
             return error(403, "unknown_user", str(refusal))
         except AccountError as refusal:
             return error(refusal.status, refusal.code, refusal.message)
+        except InvalidSettings as refusal:
+            return web.json_response(
+                {
+                    "error": {
+                        "code": "invalid_settings",
+                        "message": refusal.message,
+                        "param": refusal.param,
+                    }
+                },
+                status=400,
+            )
 
     return wrapped
 
 
-def add_routes(routes: web.RouteTableDef, account: Account, request_user: RequestUser) -> None:
+def add_routes(routes: web.RouteTableDef, context: RouteContext) -> None:
+    account, request_user = context.account, context.request_user
+
     @routes.get("/zerogen/account")
     @_refusals
     async def get_account(request: web.Request) -> web.Response:
         fresh = request.rel_url.query.get("fresh") == "1"
-        return web.json_response(await account.summary(request_user(request), fresh=fresh))
+        summary = await account.summary(request_user(request), fresh=fresh)
+        return web.json_response({**summary, "warnings": context.warnings(request)})
+
+    @routes.get("/zerogen/settings")
+    @_refusals
+    async def get_settings(request: web.Request) -> web.Response:
+        settings = await asyncio.to_thread(context.settings.load, request_user(request))
+        return web.json_response({"settings": settings.to_json(), "defaults": DEFAULTS.to_json()})
+
+    @routes.post("/zerogen/settings")
+    @_refusals
+    async def update_settings(request: web.Request) -> web.Response:
+        user = request_user(request)
+        changes = await json_body(request)
+        settings = await asyncio.to_thread(context.settings.update, user, changes)
+        return web.json_response({"settings": settings.to_json(), "defaults": DEFAULTS.to_json()})
 
     @routes.post("/zerogen/signin/start")
     @_refusals

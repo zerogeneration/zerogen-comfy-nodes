@@ -31,7 +31,9 @@ from .account import Account
 from .backend import Backend, from_environment
 from .clients import ClientFactory, PromptClients
 from .credentials import CredentialStore, UnknownUser
-from .routes import add_routes
+from .exposure import request_warnings, server_warnings
+from .routes import RouteContext, add_routes
+from .settings import SettingsStore
 
 log = logging.getLogger("zerogen_comfy_nodes")
 
@@ -52,6 +54,7 @@ class Pack:
         self.clients = ClientFactory(backend, self.credentials)
         self.prompt_clients = PromptClients(self.clients)
         self.account = Account(backend, self.credentials, self.clients)
+        self.settings = SettingsStore(self.credentials)
 
 
 _PACK: Pack | None = None
@@ -72,7 +75,16 @@ def setup() -> Pack:
     os.makedirs(root, mode=0o700, exist_ok=True)  # ComfyUI doesn't create it
     _PACK = Pack(from_environment(), root)
     _install_user_hook()
-    add_routes(PromptServer.instance.routes, _PACK.account, request_user)
+    started = server_warnings(args.listen, args.enable_cors_header)
+    for warning in started:
+        log.warning("ZeroGen Nodes: %s", warning)
+    context = RouteContext(
+        account=_PACK.account,
+        settings=_PACK.settings,
+        request_user=request_user,
+        warnings=lambda request: started + request_warnings(request.host, request.remote),
+    )
+    add_routes(PromptServer.instance.routes, context)
     where = "the offline stub" if _PACK.backend.is_stub else _PACK.backend.base_url
     log.info("ZeroGen Nodes: requests go to %s.", where)
     return _PACK
