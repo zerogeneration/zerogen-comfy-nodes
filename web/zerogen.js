@@ -405,7 +405,8 @@ function valuesInOrder(node, values) {
 }
 
 // The quote line on run nodes (design section 6): what the node's values would cost, asked
-// 1.5 s after the last change. The server caches quotes by the request's hash. A run node is one
+// 1.5 s after the last change. While and after a run it says what the run is doing instead (the
+// node's progress text, which the classic canvas doesn't draw), until a value changes. The server caches quotes by the request's hash. A run node is one
 // with a model picker and a cost cap.
 const QUOTE_VALUES = ["model_id", "prompt", "aspect_ratio", "resolution", "count", "settings", "max_cost_usd"];
 const QUOTE_ROLES = ["source", "reference", "mask", "start_frame", "end_frame"];
@@ -420,7 +421,7 @@ function addQuoteLine(nodeType, nodeData) {
   const removed = nodeType.prototype.onRemoved;
   nodeType.prototype.onNodeCreated = function () {
     const result = created?.apply(this, arguments);
-    const state = { capability, text: "Quote: pick a model", over: false, key: null, timer: null, asked: 0 };
+    const state = { capability, text: "Quote: pick a model", over: false, status: null, key: null, timer: null, asked: 0 };
     this.zerogenQuote = state;
     const line = this.addCustomWidget({
       name: "zerogen_quote",
@@ -432,8 +433,10 @@ function addQuoteLine(nodeType, nodeData) {
       draw(ctx, node, width, y) {
         ctx.save();
         ctx.font = "12px Inter, system-ui, sans-serif";
-        ctx.fillStyle = state.over ? "#ff7b72" : (globalThis.LiteGraph?.WIDGET_SECONDARY_TEXT_COLOR ?? "#9a9aa2");
-        ctx.fillText(state.text, 15, y + 15, width - 30);
+        const status = state.status !== null;
+        ctx.fillStyle = state.over && !status ? "#ff7b72" : status ? (globalThis.LiteGraph?.WIDGET_TEXT_COLOR ?? "#dddde2")
+          : (globalThis.LiteGraph?.WIDGET_SECONDARY_TEXT_COLOR ?? "#9a9aa2");
+        ctx.fillText(status ? state.status : state.text, 15, y + 15, width - 30);
         ctx.restore();
       },
     });
@@ -466,6 +469,7 @@ function refreshQuotes() {
     const values = quoteValues(node);
     const key = JSON.stringify(values);
     if (key === state.key) continue;
+    if (state.key !== null) state.status = null;
     state.key = key;
     clearTimeout(state.timer);
     if (values === null) { show(node, "Quote: priced when run, as a value is wired", false); continue; }
@@ -492,6 +496,13 @@ function show(node, text, over) {
 
 setInterval(refreshQuotes, 500);
 
+function showStatus({ detail }) {
+  const node = app.graph?.getNodeById?.(detail?.nodeId);
+  if (!node?.zerogenQuote) return;
+  node.zerogenQuote.status = detail.text;
+  node.setDirtyCanvas?.(true, true);
+}
+
 app.registerExtension({
   name: "zerogen.comfy-nodes",
   settings: [
@@ -506,6 +517,7 @@ app.registerExtension({
   actionBarButtons: [{ icon: "pi pi-user", label: "ZeroGen", tooltip: "ZeroGen account", onClick: () => openAccount() }],
   setup() {
     document.head.append(h("style", { id: "zerogen-css" }, CSS));
+    api.addEventListener("progress_text", showStatus);
   },
   async beforeRegisterNodeDef(nodeType, nodeData) {
     if (nodeData.category?.startsWith("ZeroGen")) keepWidgetValuesInOrder(nodeType);
