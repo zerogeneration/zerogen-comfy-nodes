@@ -1,9 +1,9 @@
 """The ComfyUI app's OAuth client IDs for Sign in with ZeroGen, by API address.
 
-The SDK picks ZeroGen's own apps from a map keyed by API address, live and test, and signs in
-with the test app when asked for test mode (`zerogen.start_login(test=True)`). Its map is empty in
-0.6.0, so the pack keeps the same shape here and passes the chosen `client_id` itself. An app's
-registration sets its mode, so the pack never passes `test` together with a `client_id`.
+The SDK picks ZeroGen's own apps from a map keyed by API address, live and test, when `login`
+gets no `client_id`. Each integration registers its own app, so the pack keeps the same shape
+here and always passes the chosen `client_id`. An app's registration sets its mode, so the pack
+never passes `test` together with a `client_id`.
 """
 
 from __future__ import annotations
