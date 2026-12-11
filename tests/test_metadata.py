@@ -32,7 +32,7 @@ def test_version_is_kept_in_one_place() -> None:
 def test_requirements_match_the_project_dependencies() -> None:
     # ComfyUI-Manager installs requirements.txt; the registry reads pyproject.toml.
     lines = (ROOT / "requirements.txt").read_text(encoding="utf-8").split()
-    assert lines == PYPROJECT["project"]["dependencies"] == ["zerogen>=0.6,<0.7"]
+    assert lines == PYPROJECT["project"]["dependencies"] == ["zerogen>=0.6.1,<0.7"]
 
 
 def test_ci_runs_the_oldest_comfyui_the_pack_claims() -> None:
