@@ -270,6 +270,7 @@ async function openSettings() {
       h("option", { value: "finish", selected: settings.on_cancel === "finish" }, "Let it finish in ZeroGen")),
     project: text(settings.project, "Default: the organization's (or the sandbox)"),
     folder: text(settings.folder, "Default: Unfiled"),
+    inputs_folder: text(settings.inputs_folder, "Blank: Unfiled"),
   };
   const message = h("div", { class: "zg-muted" });
   const row = (label, name, hint) => [h("label", {}, label), h("div", {}, fields[name], hint ? h("div", { class: "zg-muted" }, hint) : null)];
@@ -281,6 +282,7 @@ async function openSettings() {
         on_cancel: value("on_cancel"),
         project: value("project") || null,
         folder: value("folder") || null,
+        inputs_folder: value("inputs_folder") || null,
       });
       message.className = "zg-muted";
       message.textContent = "Saved.";
@@ -295,7 +297,8 @@ async function openSettings() {
       ...row("Video cap, USD", "cap_usd.video", `Default $${defaults.cap_usd.video.toFixed(2)} per run.`),
       ...row("ComfyUI's Cancel", "on_cancel", "Outputs a provider already finished are kept and charged either way."),
       ...row("Default project ID", "project", "Where results go when a node names none, such as from scripts."),
-      ...row("Default folder ID", "folder", null)),
+      ...row("Default folder ID", "folder", null),
+      ...row("Inputs folder", "inputs_folder", `Local media a run node uploads is filed here, in the run's project. Default "${defaults.inputs_folder}". The test sandbox has no folders.`)),
     message,
     h("div", { class: "zg-row" },
       h("button", { class: "zg-btn primary", onclick: save }, "Save"),

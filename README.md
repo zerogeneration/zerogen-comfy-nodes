@@ -57,6 +57,7 @@ ComfyUI user has their own settings for each API address:
 | Cost cap per video run | USD 10 |
 | ComfyUI's Cancel | cancels the ZeroGen run; or let it finish in ZeroGen |
 | Default project and folder | the organization's default project (a test credential's sandbox), Unfiled |
+| Inputs folder | `ComfyUI inputs`, in the run's project, for local media a run node uploads; blank for Unfiled |
 
 A node's own cap overrides the setting. The defaults are in
 `zerogen_comfy_nodes/settings.py`.
@@ -64,7 +65,7 @@ A node's own cap overrides the setting. The defaults are in
 ## Development
 
 ```sh
-python -m pip install -r requirements.txt pytest ruff aiohttp
+python -m pip install -r requirements.txt pytest ruff aiohttp numpy pillow
 python -m pytest
 ruff check . && ruff format --check .
 ```

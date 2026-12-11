@@ -19,6 +19,7 @@ media. `Prefer: wait` holds a response without blocking, so only async clients m
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import re
 import secrets
@@ -35,6 +36,7 @@ import httpx
 from . import apps
 
 API = httpx.URL(apps.STUB)
+STORAGE = "storage.zerogen.invalid"
 AUTH = "https://auth.zerogen.invalid"
 _KEY = re.compile(r"zg_(test|live)_[A-Za-z0-9_]{8,}")
 _CREATED_AT = "2026-12-01T00:00:00.000Z"
@@ -124,6 +126,9 @@ class StubApi:
         self.sign_ins_ended = False
         self.runs: dict[str, _Run] = {}
         self._idempotent: dict[tuple[str, str], str] = {}
+        self.folders: dict[str, dict[str, Any]] = {}
+        self.assets: dict[str, _Asset] = {}
+        self.uploads: dict[str, _Upload] = {}
 
     # ------------------------------------------------------------------ transport
     def transport(self) -> httpx.MockTransport:
@@ -134,6 +139,8 @@ class StubApi:
         with self._lock:
             self.calls.append((request.method, request.url.path))
             route = _ROUTES.get((request.method, request.url.host, request.url.path))
+            if route is None and request.url.host == STORAGE and request.method == "PUT":
+                route = _put_bytes
             if route is None and request.url.host == API.host:
                 for (method, pattern), handler in _PATTERNS.items():
                     if method == request.method and pattern.fullmatch(request.url.path):
@@ -234,6 +241,16 @@ class StubApi:
                 "GET /v1/me lists the organizations it can.",
             )
         return match
+
+    def _who(self, request: httpx.Request) -> tuple[dict[str, Any], str] | httpx.Response:
+        """The caller and the organization it acts in, or the refusal."""
+        caller = self._caller(request)
+        if isinstance(caller, httpx.Response):
+            return caller
+        organization = self._organization(request, caller)
+        if isinstance(organization, httpx.Response):
+            return organization
+        return caller, organization["id"]
 
     def _run_for(self, request: httpx.Request, run_id: str) -> _Run | httpx.Response:
         caller = self._caller(request)
@@ -617,11 +634,253 @@ def _issue(stub: StubApi, grant: _Grant, *, for_api: bool) -> httpx.Response:
     )
 
 
+# ---------------------------------------------------------------------- Library
+_PROJECTS = {
+    "proj_default": {"name": "Default", "slug": "default", "default": True, "apiSandbox": False},
+    "proj_other": {"name": "Other", "slug": "other", "default": False, "apiSandbox": False},
+    "proj_sandbox": {
+        "name": "API sandbox",
+        "slug": "api-sandbox",
+        "default": False,
+        "apiSandbox": True,
+    },
+}
+_MEDIA = re.compile(r"(image|video|audio)/[a-z0-9.+-]+")
+
+
+def _projects_for(caller: dict[str, Any]) -> list[str]:
+    return ["proj_sandbox"] if caller["mode"] == "test" else ["proj_default", "proj_other"]
+
+
+def _project_json(project_id: str) -> dict[str, Any]:
+    return {
+        "id": project_id,
+        **_PROJECTS[project_id],
+        "createdAt": _CREATED_AT,
+        "attachments": None,
+    }
+
+
+@dataclass
+class _Asset:
+    id: str
+    organization: str
+    project_id: str
+    sha256: str
+    filename: str
+    mime_type: str
+    data: bytes
+    folders: set[str] = field(default_factory=set)
+
+
+@dataclass
+class _Upload:
+    id: str
+    organization: str
+    project_id: str
+    sha256: str
+    size: int
+    filename: str
+    mime_type: str
+    folder_id: str | None
+    data: bytes | None = None
+    asset_id: str | None = None
+    filed: dict[str, Any] | None = None
+
+    def to_json(self) -> dict[str, Any]:
+        ready = self.asset_id is not None
+        return {
+            "id": self.id,
+            "projectId": self.project_id,
+            "runId": None,
+            "status": "ready" if ready else "upload_required",
+            "inputAssetId": self.asset_id,
+            "upload": None
+            if ready
+            else {
+                "method": "PUT",
+                "url": f"https://{STORAGE}/{self.id}?signature=stub",
+                "headers": {"Content-Type": self.mime_type},
+                "expiresAt": _iso(time.time() + 900),
+            },
+            "folder": self.filed,
+        }
+
+
+def _projects(stub: StubApi, request: httpx.Request) -> httpx.Response:
+    who = stub._who(request)
+    if isinstance(who, httpx.Response):
+        return who
+    caller, _ = who
+    return _json({"data": [_project_json(p) for p in _projects_for(caller)], "nextCursor": None})
+
+
+def _project_for(
+    caller: dict[str, Any], project_id: Any, param: str = "projectId"
+) -> str | httpx.Response:
+    if project_id is None:
+        return _projects_for(caller)[0]
+    if project_id not in _projects_for(caller):
+        return _error(404, "not_found", "No such project.", param=param)
+    return project_id
+
+
+def _create_folder(stub: StubApi, request: httpx.Request) -> httpx.Response:
+    who = stub._who(request)
+    if isinstance(who, httpx.Response):
+        return who
+    caller, organization = who
+    body = json.loads(request.content or b"{}")
+    project = _project_for(caller, body.get("projectId"))
+    if isinstance(project, httpx.Response):
+        return project
+    if _PROJECTS[project]["apiSandbox"]:
+        return _error(
+            403,
+            "permission_denied",
+            "The API sandbox has no folders, so test keys can't create one.",
+        )
+    name, parent = body.get("name"), body.get("parentId")
+    if not isinstance(name, str) or not name.strip() or "/" in name:
+        return _error(400, "validation_failed", "A folder needs a name.", param="name")
+    if parent is not None and stub.folders.get(parent, {}).get("projectId") != project:
+        return _error(404, "not_found", "No such parent folder.", param="parentId")
+    for folder in stub.folders.values():
+        same = (folder["projectId"], folder["parentId"], folder["name"]) == (project, parent, name)
+        if same and folder["organization"] == organization:
+            if body.get("reuseExisting"):
+                return _json(_folder_json(folder))
+            return _error(409, "conflict", "A folder of that name is already there.", param="name")
+    folder = {
+        "id": f"fold_{secrets.token_hex(6)}",
+        "organization": organization,
+        "projectId": project,
+        "parentId": parent,
+        "name": name,
+    }
+    stub.folders[folder["id"]] = folder
+    return _json(_folder_json(folder), 201)
+
+
+def _folder_json(folder: dict[str, Any]) -> dict[str, Any]:
+    return {
+        **{k: v for k, v in folder.items() if k != "organization"},
+        "createdAt": _CREATED_AT,
+        "attachments": None,
+        "attachmentCount": None,
+    }
+
+
+def _create_upload(stub: StubApi, request: httpx.Request) -> httpx.Response:
+    who = stub._who(request)
+    if isinstance(who, httpx.Response):
+        return who
+    caller, organization = who
+    body = json.loads(request.content or b"{}")
+    project = _project_for(caller, body.get("projectId"))
+    if isinstance(project, httpx.Response):
+        return project
+    sha, size, mime = body.get("sha256"), body.get("sizeBytes"), body.get("mimeType")
+    if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{64}", sha):
+        return _error(
+            400, "validation_failed", "sha256 is 64 lowercase hex digits.", param="sha256"
+        )
+    if isinstance(size, bool) or not isinstance(size, int) or size <= 0:
+        return _error(
+            400, "validation_failed", "sizeBytes is a positive integer.", param="sizeBytes"
+        )
+    if not isinstance(mime, str) or not _MEDIA.fullmatch(mime):
+        return _error(400, "validation_failed", "Upload images, video or audio.", param="mimeType")
+    folder_id = body.get("folderId")
+    if folder_id is not None:
+        folder = stub.folders.get(folder_id)
+        if (
+            folder is None
+            or folder["projectId"] != project
+            or folder["organization"] != organization
+        ):
+            return _error(404, "not_found", "No such folder in that project.", param="folderId")
+    upload = _Upload(
+        id=f"upl_{secrets.token_hex(8)}",
+        organization=organization,
+        project_id=project,
+        sha256=sha,
+        size=size,
+        filename=str(body.get("filename")),
+        mime_type=mime,
+        folder_id=folder_id,
+    )
+    stub.uploads[upload.id] = upload
+    existing = next(
+        (
+            a
+            for a in stub.assets.values()
+            if (a.organization, a.project_id, a.sha256) == (organization, project, sha)
+        ),
+        None,
+    )
+    if existing is not None:
+        _ready(upload, existing)
+    return _json(upload.to_json(), 201)
+
+
+def _ready(upload: _Upload, asset: _Asset) -> None:
+    upload.asset_id = asset.id
+    if upload.folder_id is not None:
+        asset.folders.add(upload.folder_id)
+        upload.filed = {"id": upload.folder_id, "filed": True, "error": None}
+
+
+def _put_bytes(stub: StubApi, request: httpx.Request) -> httpx.Response:
+    upload = stub.uploads.get(request.url.path.strip("/"))
+    if upload is None or request.url.params.get("signature") != "stub":
+        return httpx.Response(403)
+    if request.headers.get("Authorization"):
+        return httpx.Response(400)  # storage never gets the API credential
+    upload.data = request.content
+    return httpx.Response(200)
+
+
+def _complete_upload(stub: StubApi, request: httpx.Request) -> httpx.Response:
+    who = stub._who(request)
+    if isinstance(who, httpx.Response):
+        return who
+    _, organization = who
+    upload = stub.uploads.get(request.url.path.split("/")[3])
+    if upload is None or upload.organization != organization:
+        return _error(404, "not_found", "No such upload.")
+    if upload.asset_id is None:
+        data = upload.data
+        if (
+            data is None
+            or len(data) != upload.size
+            or hashlib.sha256(data).hexdigest() != upload.sha256
+        ):
+            return _error(
+                409, "invalid_state", "The uploaded bytes don't match sha256 and sizeBytes."
+            )
+        asset = _Asset(
+            id=f"asset_{secrets.token_hex(8)}",
+            organization=organization,
+            project_id=upload.project_id,
+            sha256=upload.sha256,
+            filename=upload.filename,
+            mime_type=upload.mime_type,
+            data=data,
+        )
+        stub.assets[asset.id] = asset
+        _ready(upload, asset)
+    return _json(upload.to_json())
+
+
 # ---------------------------------------------------------------------- helpers
 _ROUTES: dict[tuple[str, str, str], Handler] = {
     ("GET", API.host, "/v1/me"): _me,
     ("GET", API.host, "/v1/models"): _models,
     ("POST", API.host, "/v1/runs"): _create_run,
+    ("GET", API.host, "/v1/projects"): _projects,
+    ("POST", API.host, "/v1/folders"): _create_folder,
+    ("POST", API.host, "/v1/uploads"): _create_upload,
     ("GET", API.host, "/.well-known/oauth-protected-resource/v1"): _protected_resource,
     ("GET", "auth.zerogen.invalid", "/.well-known/oauth-authorization-server"): (
         _authorization_server
@@ -635,6 +894,7 @@ _ROUTES: dict[tuple[str, str, str], Handler] = {
 _PATTERNS: dict[tuple[str, re.Pattern[str]], Handler] = {
     ("GET", re.compile(r"/v1/runs/run_[0-9a-f]+")): _get_run,
     ("POST", re.compile(r"/v1/runs/run_[0-9a-f]+/cancel")): _cancel_run,
+    ("POST", re.compile(r"/v1/uploads/upl_[0-9a-f]+/complete")): _complete_upload,
 }
 
 

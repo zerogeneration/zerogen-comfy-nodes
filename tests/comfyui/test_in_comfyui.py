@@ -283,3 +283,26 @@ def test_cancel_cancels_the_run_in_zerogen(comfy: Comfy) -> None:
     assert "execution_interrupted" in str(history[prompt_id]["status"]["messages"])
     (entry,) = comfy.journal(gus).values()
     assert entry["status"] == "cancelled"
+
+
+def test_local_frames_upload_once(comfy: Comfy) -> None:
+    hana = _new_user(comfy, "hana")
+    with comfy.http(hana) as http:
+        http.post("/zerogen/key", json={"api_key": TEST_KEY}).raise_for_status()
+
+    def graph(nonce: int) -> dict[str, Any]:
+        size = {"width": 16, "height": 8, "batch_size": 2, "color": 0x336699}
+        return {
+            "1": {"class_type": "EmptyImage", "inputs": size},
+            "2": {
+                "class_type": "ZeroGenTest_Upload",
+                "inputs": {"images": ["1", 0], "nonce": nonce},
+            },
+        }
+
+    first = _run(comfy, hana, graph(0))
+    assert first["status"]["status_str"] == "success", first["status"]
+    assets = first["outputs"]["2"]["zerogen_assets"]
+    assert len(assets) == 2 and assets[0] == assets[1]  # two identical frames, one asset
+    again = _run(comfy, hana, graph(1))["outputs"]["2"]["zerogen_assets"]
+    assert again == assets

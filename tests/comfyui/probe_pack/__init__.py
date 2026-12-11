@@ -111,9 +111,31 @@ class ZeroGenRunProbe(io.ComfyNode):
         return io.NodeOutput(ui={"zerogen_run": [report]})
 
 
+class ZeroGenUploadProbe(io.ComfyNode):
+    """Uploads an IMAGE batch as a run node uploads its local inputs."""
+
+    @classmethod
+    def define_schema(cls) -> io.Schema:
+        return io.Schema(
+            node_id="ZeroGenTest_Upload",
+            category="ZeroGen/testing",
+            inputs=[io.Image.Input("images"), io.Int.Input("nonce", default=0)],
+            outputs=[],
+            hidden=[io.Hidden.unique_id],
+            is_output_node=True,
+            not_idempotent=True,
+        )
+
+    @classmethod
+    async def execute(cls, images, nonce: int) -> io.NodeOutput:
+        async with _host().node_session(cls.hidden.unique_id) as session:
+            assets = await session.uploads(None).images(images)
+        return io.NodeOutput(ui={"zerogen_assets": assets})
+
+
 class ProbeExtension(ComfyExtension):
     async def get_node_list(self):
-        return [ZeroGenProbe, ZeroGenModelProbe, ZeroGenRunProbe]
+        return [ZeroGenProbe, ZeroGenModelProbe, ZeroGenRunProbe, ZeroGenUploadProbe]
 
 
 async def comfy_entrypoint() -> ComfyExtension:

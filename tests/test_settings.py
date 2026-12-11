@@ -88,3 +88,20 @@ def test_saves_at_once_each_keep_their_change(credentials: CredentialStore) -> N
         list(pool.map(lambda change: store.update("default", change), changes))
     loaded = store.load("default")
     assert loaded.on_cancel == "finish" and loaded.cap_usd["image"] != DEFAULTS.cap_usd["image"]
+
+
+def test_inputs_are_filed_into_a_folder_path_or_nowhere() -> None:
+    assert DEFAULTS.inputs_folder == "ComfyUI inputs"
+    assert apply(DEFAULTS, {"inputs_folder": " SH010 / inputs "}).inputs_folder == "SH010/inputs"
+    assert apply(DEFAULTS, {"inputs_folder": None}).inputs_folder is None
+    assert apply(DEFAULTS, {"inputs_folder": "  "}).inputs_folder is None
+    for bad in ("a//b", "/a", 3, "x" * 201):
+        with pytest.raises(InvalidSettings) as refused:
+            apply(DEFAULTS, {"inputs_folder": bad})
+        assert refused.value.param == "inputs_folder"
+
+
+def test_a_stored_choice_of_no_inputs_folder_is_kept(credentials: CredentialStore) -> None:
+    store = SettingsStore(credentials)
+    store.update("default", {"inputs_folder": None})
+    assert store.load("default").inputs_folder is None

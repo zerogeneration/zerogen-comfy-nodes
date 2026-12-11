@@ -10,6 +10,10 @@ aren't settled yet; change them here and nowhere else:
 - `project` and `folder`: where results go when a node names no destination, for headless use
   (revision item 7). None means the API's default: the organization's default project, or a test
   credential's sandbox, and Unfiled.
+- `inputs_folder`: the folder path, in the run's project, that local media a run node uploads as
+  an input is filed into, so it stays out of Unfiled until the API can hide run inputs (design
+  section 7). None leaves inputs in Unfiled. The API sandbox has no folders, so a test
+  credential's inputs are never filed.
 
 Settings are kept per ComfyUI user and API address, beside the credential, in
 `user/__zerogen/<user>/<address>/settings.json`: ComfyUI's own settings store can't be read
@@ -39,6 +43,7 @@ class Settings:
     on_cancel: OnCancel = "cancel"
     project: str | None = None
     folder: str | None = None
+    inputs_folder: str | None = "ComfyUI inputs"
 
     def cap_micro_usd(self, capability: Capability) -> int:
         return round(self.cap_usd[capability] * 1_000_000)
@@ -78,11 +83,30 @@ def apply(current: Settings, changes: dict[str, Any]) -> Settings:
             if value is not None and (not isinstance(value, str) or not value.strip()):
                 raise InvalidSettings(name, f"{name} is an ID, or null for the default.")
             updated = replace(updated, **{name: value.strip() if value else None})
+        elif name == "inputs_folder":
+            updated = replace(updated, inputs_folder=_folder_path(name, value))
         else:
             raise InvalidSettings(name, f"No setting named {name}.")
     if updated.folder is not None and updated.project is None:
         raise InvalidSettings("folder", "A default folder needs a default project.")
     return updated
+
+
+MAX_FOLDER_PATH = 200
+
+
+def _folder_path(param: str, value: Any) -> str | None:
+    """A folder path such as `ComfyUI inputs` or `SH010/inputs`; None or blank for none."""
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    if not isinstance(value, str):
+        raise InvalidSettings(param, f"{param} is a folder path, or null for none.")
+    names = [name.strip() for name in value.split("/")]
+    if not all(names) or len(value) > MAX_FOLDER_PATH:
+        raise InvalidSettings(
+            param, f"{param} is folder names joined by /, at most {MAX_FOLDER_PATH} characters."
+        )
+    return "/".join(names)
 
 
 def _dollars(param: str, value: Any) -> float:

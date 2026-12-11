@@ -32,6 +32,7 @@ from .body import check_number, request_key
 from .journal import IN_FLIGHT, REUSED, Journal
 from .money import micro, usd
 from .settings import MAX_CAP_USD, Capability, OnCancel, Settings
+from .uploads import Uploads
 
 log = logging.getLogger("zerogen_comfy_nodes")
 T = TypeVar("T")
@@ -443,6 +444,16 @@ class NodeSession:
     journal: Journal
     watch: Watcher
     progress: Progress
+
+    def uploads(self, project_id: str | None) -> Uploads:
+        """Uploads for this node's local inputs, into the run's project `project_id`."""
+        return Uploads(
+            self.client,
+            self.watch,
+            self.progress,
+            project_id=project_id,
+            inputs_folder=self.settings.inputs_folder,
+        )
 
     def cap_micro_usd(self, capability: Capability, cap_usd: float | None) -> int:
         """The node's own cap, or the user's default for the capability when it has none (0)."""
