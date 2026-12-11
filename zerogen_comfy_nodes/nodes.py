@@ -17,7 +17,7 @@ from .run_node import MAX_COUNT, RunValues, check_values, run_image
 Asset = io.Custom("ZEROGEN_ASSET")
 """A tuple of `outputs.AssetRef`: a run's outputs, or assets from the Library."""
 
-MAX_VARIATION = 2**31 - 1
+MAX_TAKE = 2**31 - 1
 
 
 def _role(widget: io.Input, tooltip: str) -> io.MultiType.Input:
@@ -66,14 +66,14 @@ class ZeroGenImage(io.ComfyNode):
                 ),
                 io.Int.Input("count", default=1, min=1, max=MAX_COUNT, tooltip="Images to make."),
                 io.Int.Input(
-                    "variation",
+                    "take",
                     default=0,
                     min=0,
-                    max=MAX_VARIATION,
+                    max=MAX_TAKE,
                     control_after_generate=io.ControlAfterGenerate.increment,
                     tooltip=(
-                        "A new number makes a new take; the same number reuses the take it "
-                        "made. The seed, for models that take one."
+                        "Counts up each queue to make a new take; the same take reuses its "
+                        "result. The seed, for models that take one."
                     ),
                 ),
                 io.String.Input(
@@ -133,7 +133,7 @@ class ZeroGenImage(io.ComfyNode):
         aspect_ratio: str,
         resolution: str,
         count: int,
-        variation: int,
+        take: int,
         settings: str,
         project: str,
         folder: str,
@@ -148,7 +148,7 @@ class ZeroGenImage(io.ComfyNode):
             aspect_ratio=aspect_ratio,
             resolution=resolution,
             count=count,
-            variation=variation,
+            take=take,
             settings=settings,
             project=project,
             folder=folder,

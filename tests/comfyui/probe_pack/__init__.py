@@ -87,7 +87,7 @@ class ZeroGenRunProbe(io.ComfyNode):
             category="ZeroGen/testing",
             inputs=[
                 io.String.Input("label"),
-                io.Int.Input("variation", default=1),
+                io.Int.Input("take", default=1),
                 io.Float.Input("delay", default=0.0),
                 io.Int.Input("nonce", default=0),
             ],
@@ -98,10 +98,10 @@ class ZeroGenRunProbe(io.ComfyNode):
         )
 
     @classmethod
-    async def execute(cls, label: str, variation: int, delay: float, nonce: int) -> io.NodeOutput:
+    async def execute(cls, label: str, take: int, delay: float, nonce: int) -> io.NodeOutput:
         body = {"model": "stub/still-1/generate", "prompt": label, "test": {"delaySeconds": delay}}
         async with _host().node_session(cls.hidden.unique_id) as session:
-            result = await session.run("image", body, variation=variation)
+            result = await session.run("image", body, take=take)
             report = {
                 "user": session.user,
                 "run_id": result.run.id,

@@ -57,7 +57,7 @@ def signed_in(credentials: CredentialStore) -> None:
 
 
 def request(body: dict[str, Any] = IMAGE, **changes: Any) -> RunRequest:
-    fields = {"body": body, "variation": 1, "cap_micro_usd": 2_000_000, "on_cancel": "cancel"}
+    fields = {"body": body, "take": 1, "cap_micro_usd": 2_000_000, "on_cancel": "cancel"}
     return RunRequest(**{**fields, **changes})
 
 
@@ -102,7 +102,7 @@ def test_a_run_ends_and_the_same_take_is_reused(
     assert [o.status for o in first.run.outputs] == ["succeeded", "succeeded"]
     again = go(factory, journal, request())
     assert again.reused and again.run.id == first.run.id
-    other = go(factory, journal, request(variation=2))
+    other = go(factory, journal, request(take=2))
     assert not other.reused and other.run.id != first.run.id
     assert creates(stub) == 2
 

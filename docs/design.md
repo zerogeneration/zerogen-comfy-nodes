@@ -40,14 +40,14 @@ These changes replace the body where they differ.
 
 ### Changes to the design
 
-1. **Re-rolls make new takes.** `variation` uses ComfyUI's "control after
+1. **Re-rolls make new takes.** `take` uses ComfyUI's "control after
    generate", set to **increment** by default.
    - Queue and batch count then make new takes, each priced by the quote line
      and bounded by the cap.
-   - Where a model takes `parameters.seed` (gap 13, shipped), `variation`
+   - Where a model takes `parameters.seed` (gap 13, shipped), `take`
      sets the seed.
    - The journal still reuses a result after a crash or restart for the same
-     variation, and the node says when it reused one.
+     take, and the node says when it reused one.
    - This replaces decision 5's "fixed".
 2. **Common settings are real inputs.** Prompt, negative prompt, duration,
    aspect ratio, resolution and seed become inputs that can be wired and swept.
@@ -110,7 +110,7 @@ These changes replace the body where they differ.
 
 - **Image and Video run nodes:**
   - wired common settings;
-  - `variation` or seed on increment;
+  - `take` or seed on increment;
   - blocking and submit-and-continue modes;
   - a Collect node.
 - **Library nodes:**
@@ -135,7 +135,7 @@ widget, the change feed, run progress and organization keys.
 | 1a | Model settings | Wired common inputs plus JSON for the rest |
 | 2, 3 | Upload provenance and origin | As built: a one-step run, `upload` origin with declared edges (#1264, #1329) |
 | 4 | Live updates | Change feed later. Webhooks aren't used |
-| 5 | Re-queuing an identical request | New take by default (increment). The journal reuses only for the same variation |
+| 5 | Re-queuing an identical request | New take by default (increment). The journal reuses only for the same take |
 | 7 | Run-only inputs | Intermediate, hidden from the Library. The `ComfyUI inputs` folder applies only until then |
 | 8 | Embedding workflows | Don't embed by default. The server keeps the scrubbed workflow |
 | 13 | The pack's name | `zerogen-comfy-nodes` everywhere: the repository `zerogeneration/zerogen-comfy-nodes`, the registry ID and the install folder. Display name "ZeroGen Nodes"; node category "ZeroGen"; publisher `zerogen`. Decided 2026-12-05 to avoid ambiguity with other kinds of "nodes", knowing the registry discourages naming the platform. This replaces `zerogen-nodes` throughout the body |
@@ -393,11 +393,11 @@ Why this granularity:
   Comfy credentials.
 - **Re-rolls.** ZeroGen's API has no seed: no model's `requestSchema` lists
   one, and seeds exist only inside the platform (a Seedance Draft's final
-  reuses its draft's seed). So every run node has a `variation` number that is
+  reuses its draft's seed). So every run node has a `take` number that is
   never sent to ZeroGen. It only changes the request hash in the journal and
   ComfyUI's cache key. It uses ComfyUI's "control after generate" widget,
   defaulting to **fixed**. Re-queuing the same graph then reuses the earlier
-  result instead of paying again, and bumping `variation` (by hand, or by
+  result instead of paying again, and bumping `take` (by hand, or by
   switching the widget to increment or randomize) pays for a new one. ComfyUI's
   own partner nodes default their seed widget to randomize, which reruns and
   recharges on every queue. Section 10 asks Xuelong to confirm.
@@ -736,7 +736,7 @@ Three mechanisms, each for its own failure:
 | Mechanism | Covers | Key |
 | --- | --- | --- |
 | ComfyUI's cache | Re-queuing the same graph while the result is still cached | ComfyUI's input signature |
-| Run journal (a file in `user/__zerogen`) | Eviction, restart or crash; a run in flight; re-running an identical request later | SHA-256 of the canonical request body plus the variation |
+| Run journal (a file in `user/__zerogen`) | Eviction, restart or crash; a run in flight; re-running an identical request later | SHA-256 of the canonical request body plus the take |
 | `Idempotency-Key` | A lost response to a create | A UUID written to the journal before the request |
 
 Rules:
@@ -917,7 +917,7 @@ SDK 0.3.0 PRs are zerogeneration/zerogen-python#6 and zerogeneration/zerogen-typ
 | 10 | **Folder by path.** `POST /folders` with `path: "SH010/anim"`, creating missing parents, returning existing folders. | Save nodes with a path widget, without list-then-create races. | Creation isn't retry-safe today (tool catalog). |
 | 11 | **Higher or per-plan API run caps.** | Studios with many Comfy artists. | A knob, not a contract change. |
 | 12 | **Deletes** under `library:delete`. | Nothing Comfy needs. | Leave out: destructive, and the web app covers it. Listed because the brief asked. |
-| 13 | **A seed, where the provider takes one.** An optional `parameters.seed` in the models that accept it, and the seed used reported on each output. | Reproducible re-runs and true "same seed, new prompt" variations. | Low. fal reports a seed and Seedance accepts one, but coverage differs by provider, so it can only be per model. The pack's `variation` works without it. |
+| 13 | **A seed, where the provider takes one.** An optional `parameters.seed` in the models that accept it, and the seed used reported on each output. | Reproducible re-runs and true "same seed, new prompt" variations. | Low. fal reports a seed and Seedance accepts one, but coverage differs by provider, so it can only be per model. The pack's `take` works without it. |
 
 ### Declared provenance as accepted and built
 
@@ -1216,7 +1216,7 @@ usage.
 | 2 | How to record provenance for uploads: a one-step no-charge run (ADR-0029), or a new lineage table? | The one-step run. It brings naming presets, folder filing and run history with it. Needs an ADR-0029 amendment. |
 | 3 | What origin a Comfy result shows: `upload` with declared lineage, or a new `external` origin? | Keep `upload`, mark its lineage edges as declared, and show "Made in ComfyUI" from the record. ZeroGen can't vouch for how the bytes were made. |
 | 4 | Live updates: a pull change feed first, webhooks first, or polling only? | The change feed, with webhooks later on the same event log. |
-| 5 | Re-queuing an identical request: reuse the earlier result (a client-side `variation` number, fixed by default, plus the journal across restarts), or always pay for a new run? | Reuse. It goes further than ComfyUI's partner nodes, which default to a random seed and recharge after cache eviction, but it's what the cache promises, and it keeps duplicates out of the shared Library. Re-roll by changing `variation`; ZeroGen itself has no seed. |
+| 5 | Re-queuing an identical request: reuse the earlier result (a client-side `take` number, fixed by default, plus the journal across restarts), or always pay for a new run? | Reuse. It goes further than ComfyUI's partner nodes, which default to a random seed and recharge after cache eviction, but it's what the cache promises, and it keeps duplicates out of the shared Library. Re-roll by changing `take`; ZeroGen itself has no seed. |
 | 6 | What ComfyUI's Cancel does: cancel the ZeroGen run, or let it finish? | Cancel by default, with a setting to let it finish. |
 | 7 | Where inputs uploaded only to feed a run go: a `ComfyUI inputs` folder now, then the `intermediate` flag? | Yes to both. |
 | 8 | Whether files saved to the shared Library embed the workflow by default. | *Revised 2026-11-01:* store the scrubbed workflow server-side through the declaration (#1329), and don't embed it in files by default; a setting turns embedding on, honoring `--disable-metadata`. Files leave ZeroGen in deliveries and exports, and the server's copy doesn't. Until #1329 deploys, embed by default, as first proposed. |

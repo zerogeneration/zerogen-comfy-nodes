@@ -37,7 +37,7 @@ class RunValues:
     aspect_ratio: str = ""
     resolution: str = ""
     count: int = 1
-    variation: int = 0
+    take: int = 0
     settings: str = ""
     project: str = ""
     folder: str = ""
@@ -94,7 +94,7 @@ async def run_image(session: NodeSession, values: RunValues) -> ImageResult:
             inputs += [(role, asset) for asset in await uploads.masks(value)]
         else:
             inputs += [(role, asset) for asset in await uploads.images(value)]
-    seed = _seed(schema, values.variation)
+    seed = _seed(schema, values.take)
     folder_path = values.folder.strip()
     project_id = await session.destinations.project(project)
     if folder_path:
@@ -113,7 +113,7 @@ async def run_image(session: NodeSession, values: RunValues) -> ImageResult:
         project_id=project_id,
         folder_id=folder_id,
     )
-    result = await session.run("image", body, variation=values.variation)
+    result = await session.run("image", body, take=values.take)
     assets = outputs_of(result.run)
     blobs = []
     for index, ref in enumerate(assets, 1):
@@ -144,10 +144,10 @@ async def _request_schema(session: NodeSession, model_id: str) -> dict[str, Any]
     return model.request_schema
 
 
-def _seed(schema: dict[str, Any], variation: int) -> int | None:
-    """`variation` as the seed, for a model whose schema takes one (revision item 1)."""
+def _seed(schema: dict[str, Any], take: int) -> int | None:
+    """`take` as the seed, for a model whose schema takes one (revision item 1)."""
     seed = schema.get("properties", {}).get("seed")
     if seed is None:
         return None
     maximum = seed.get("maximum")
-    return variation % (int(maximum) + 1) if maximum is not None else variation
+    return take % (int(maximum) + 1) if maximum is not None else take

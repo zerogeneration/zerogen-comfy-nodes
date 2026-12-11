@@ -2,9 +2,9 @@
 
 ComfyUI's cache forgets under memory pressure, on a restart and on `/free`, so the pack keeps its
 own record, per ComfyUI user and API address, in `user/__zerogen/<user>/<address>/journal.json`.
-Entries are keyed by `body.request_key`: the request and its variation.
+Entries are keyed by `body.request_key`: the request and its take.
 
-- A run that succeeded, or partly succeeded, is reused for the same request and variation.
+- A run that succeeded, or partly succeeded, is reused for the same request and take.
 - A run still in flight, after a restart or a "let it finish" Cancel, is waited on again.
 - A create whose response was lost is sent again with the same idempotency key, so the API
   returns the run it started instead of starting another.

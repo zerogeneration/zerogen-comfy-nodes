@@ -85,7 +85,7 @@ def test_wired_values_are_checked() -> None:
         check_choice("resolution", "4k", ["480p", "720p"])
 
 
-def test_the_key_ignores_the_cap_and_order_but_not_the_variation() -> None:
+def test_the_key_ignores_the_cap_and_order_but_not_the_take() -> None:
     body = {"model": "stub/still-1/generate", "prompt": "a", "output": {"count": 1}}
     same = {"output": {"count": 1}, "prompt": "a", "model": "stub/still-1/generate"}
     capped = {**body, "maxCostMicroUsd": 5}

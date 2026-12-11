@@ -20,7 +20,7 @@ OWNED = {
     "model": "model_id",
     "prompt": "prompt",
     "inputs": "the node's input sockets",
-    "seed": "variation",
+    "seed": "take",
     "maxCostMicroUsd": "the cap in ZeroGen: Settings",
     "projectId": "the destination",
     "folderId": "the destination",
@@ -133,13 +133,13 @@ def build(
     return body
 
 
-def request_key(body: Mapping[str, Any], variation: int) -> str:
-    """The journal's key for a request: the canonical body, without the cap, and the variation.
-    Two queues of the same request and variation are the same take."""
+def request_key(body: Mapping[str, Any], take: int) -> str:
+    """The journal's key for a request: the canonical body, without the cap, and the take.
+    Two queues of the same request and take share one result."""
     canonical = json.dumps(
         {k: v for k, v in body.items() if k != "maxCostMicroUsd"},
         sort_keys=True,
         separators=(",", ":"),
         ensure_ascii=False,
     )
-    return hashlib.sha256(f"{canonical}\nvariation={variation}".encode()).hexdigest()
+    return hashlib.sha256(f"{canonical}\ntake={take}".encode()).hexdigest()

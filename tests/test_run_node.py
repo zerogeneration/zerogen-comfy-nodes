@@ -92,7 +92,7 @@ def test_an_image_run_returns_frames_assets_and_info(
 
 
 @pytest.mark.usefixtures("live")
-def test_variation_is_the_seed_where_the_model_takes_one(
+def test_take_is_the_seed_where_the_model_takes_one(
     factory: ClientFactory, tmp_path: Path, stub: StubApi, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     sent: list[dict[str, Any]] = []
@@ -106,19 +106,19 @@ def test_variation_is_the_seed_where_the_model_takes_one(
         return body
 
     monkeypatch.setattr(run_node, "build", spy)
-    execute(factory, tmp_path, RunValues(STILL, "a", variation=7))
-    execute(factory, tmp_path, RunValues("stub/still-0/generate", "a", variation=7))
+    execute(factory, tmp_path, RunValues(STILL, "a", take=7))
+    execute(factory, tmp_path, RunValues("stub/still-0/generate", "a", take=7))
     assert sent[0]["seed"] == 7 and "seed" not in sent[1]
 
 
 @pytest.mark.usefixtures("live")
-def test_a_same_variation_reuses_and_another_makes_a_new_take(
+def test_a_same_take_reuses_and_another_makes_a_new_take(
     factory: ClientFactory, tmp_path: Path, stub: StubApi
 ) -> None:
-    values = RunValues(STILL, "a", variation=1)
+    values = RunValues(STILL, "a", take=1)
     first = execute(factory, tmp_path, values)
     again = execute(factory, tmp_path, values)
-    other = execute(factory, tmp_path, replace(values, variation=2))
+    other = execute(factory, tmp_path, replace(values, take=2))
     assert again.assets == first.assets and "reused an earlier take, no new charge" in again.info
     assert "charged" not in again.info.replace("no new charge", "")
     assert other.assets != first.assets and len(stub.runs) == 2

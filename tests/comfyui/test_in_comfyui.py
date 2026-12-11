@@ -239,8 +239,8 @@ def test_a_model_id_is_a_string_the_picker_fills(comfy: Comfy) -> None:
     assert entry["outputs"]["1"]["zerogen_model"] == [unlisted]
 
 
-def _run_probe(label: str, variation: int = 1, delay: float = 0, nonce: int = 0) -> dict[str, Any]:
-    inputs = {"label": label, "variation": variation, "delay": delay, "nonce": nonce}
+def _run_probe(label: str, take: int = 1, delay: float = 0, nonce: int = 0) -> dict[str, Any]:
+    inputs = {"label": label, "take": take, "delay": delay, "nonce": nonce}
     return {"1": {"class_type": "ZeroGenTest_Run", "inputs": inputs}}
 
 
@@ -257,7 +257,7 @@ def test_a_run_is_journaled_and_the_same_take_reused(comfy: Comfy) -> None:
     again = _run(comfy, erin, _run_probe("a lighthouse", nonce=1))
     again = again["outputs"]["1"]["zerogen_run"][0]
     assert again["reused"] is True and again["run_id"] == report["run_id"]
-    other = _run(comfy, erin, _run_probe("a lighthouse", variation=2, nonce=2))
+    other = _run(comfy, erin, _run_probe("a lighthouse", take=2, nonce=2))
     assert other["outputs"]["1"]["zerogen_run"][0]["run_id"] != report["run_id"]
 
 
@@ -318,7 +318,7 @@ def test_the_image_node_is_defined_with_its_sockets(comfy: Comfy) -> None:
     assert optional["mask"][0] == "MASK,ZEROGEN_ASSET"
     required = node["input"]["required"]
     assert required["model_id"][1]["zerogen_model_picker"] == "image"
-    assert required["variation"][1]["control_after_generate"] == "increment"
+    assert required["take"][1]["control_after_generate"] == "increment"
     assert "max_cost_usd" not in required  # the cap is the image setting
     assert required["project"][0] == "STRING" and required["project"][1]["zerogen_project_picker"]
     assert required["folder"][1]["zerogen_folder_picker"] == "project"
@@ -332,7 +332,7 @@ def _image(model: str, prompt: str, **extra: Any) -> dict[str, Any]:
         "aspect_ratio": "auto",
         "resolution": "auto",
         "count": 1,
-        "variation": 0,
+        "take": 0,
         "settings": "",
         "project": "",
         "folder": "",

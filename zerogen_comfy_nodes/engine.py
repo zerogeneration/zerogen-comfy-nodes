@@ -188,7 +188,7 @@ class OverCap(RunRefused):
 class RunRequest:
     body: dict[str, Any]
     """From `body.build`; without the cap."""
-    variation: int
+    take: int
     cap_micro_usd: int
     on_cancel: OnCancel
 
@@ -198,7 +198,7 @@ class RunResult:
     run: Any
     """The ended run, whatever its status: a failed or cancelled run can hold outputs too."""
     reused: bool
-    """True when the journal's earlier run for the same request and variation was returned."""
+    """True when the journal's earlier run for the same request and take was returned."""
 
 
 def has_ended(run: Any) -> bool:
@@ -223,7 +223,7 @@ async def run(
     watch: Watcher,
     progress: Progress,
 ) -> RunResult:
-    key = request_key(request.body, request.variation)
+    key = request_key(request.body, request.take)
     entry = journal.get(key) or {}
     run_id: str | None = None
     create: _Create | None = None
@@ -275,7 +275,7 @@ async def run(
 
 
 async def _reuse(client: AsyncZeroGen, run_id: str, watch: Watcher, progress: Progress) -> Any:
-    progress.update("reusing", f"{run_id}, the same request and variation")
+    progress.update("reusing", f"{run_id}, the same request and take")
     try:
         return await watch(client.runs.get(run_id))
     except ZeroGenError as error:
@@ -491,13 +491,11 @@ class NodeSession:
             inputs_folder=self.settings.inputs_folder,
         )
 
-    async def run(
-        self, capability: Capability, body: dict[str, Any], *, variation: int
-    ) -> RunResult:
+    async def run(self, capability: Capability, body: dict[str, Any], *, take: int) -> RunResult:
         """Runs `body`, capped by the user's setting for `capability`."""
         request = RunRequest(
             body=body,
-            variation=variation,
+            take=take,
             cap_micro_usd=self.settings.cap_micro_usd(capability),
             on_cancel=self.settings.on_cancel,
         )

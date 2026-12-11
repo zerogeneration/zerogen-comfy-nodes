@@ -59,9 +59,9 @@ settings).
 - **Common settings.** `aspect_ratio`, `resolution` and `count` can be typed
   or wired; `auto` leaves a setting to the model. `settings` takes any other
   request field as JSON, such as `{"parameters": {"steps": 4}}`.
-- **Re-rolls.** `variation` counts up after each queue, so each queue makes a
-  new take. The same variation reuses the take it made, even after a restart.
-  For models that take a seed, `variation` is the seed.
+- **Re-rolls.** `take` counts up after each queue, so each queue makes a
+  new take. The same take reuses its result, even after a restart.
+  For models that take a seed, `take` is the seed.
 - **Cost and progress.** The line at the bottom of the node shows the quote;
   during and after a run, what the run is doing and what it cost. `max_cost_usd`
   refuses a run quoted over it; 0 uses your setting. Test credentials show
