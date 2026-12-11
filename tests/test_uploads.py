@@ -11,9 +11,10 @@ import pytest
 from tests.support import TEST_KEY
 from zerogen_comfy_nodes.clients import ClientFactory
 from zerogen_comfy_nodes.credentials import CredentialStore
+from zerogen_comfy_nodes.destinations import Destinations
 from zerogen_comfy_nodes.engine import Progress, Watcher
 from zerogen_comfy_nodes.stub import StubApi
-from zerogen_comfy_nodes.uploads import Uploads, png_frames
+from zerogen_comfy_nodes.uploads import Uploads, png_frames, png_masks
 
 LIVE_KEY = "zg_live_" + "u" * 24
 
@@ -39,6 +40,7 @@ def upload(
                 client,
                 watch,
                 Progress(lambda line: None),
+                Destinations(client, watch),
                 project_id=project_id,
                 inputs_folder=inputs_folder,
             )
@@ -62,6 +64,21 @@ def test_frames_take_grey_rgb_and_rgba_and_refuse_other_shapes() -> None:
     for shape in ((1, 4, 4, 2), (4, 4), (0, 4, 4, 3)):
         with pytest.raises(ValueError):
             png_frames(np.ones(shape))
+
+
+def test_masks_encode_as_greyscale_white_where_selected() -> None:
+    from io import BytesIO
+
+    from PIL import Image
+
+    mask = np.zeros((2, 4, 4), dtype=np.float32)
+    mask[:, :2] = 1.0
+    encoded = png_masks(mask)
+    assert len(encoded) == 2 and len(png_masks(mask[0])) == 1
+    image = Image.open(BytesIO(encoded[0].data))
+    assert image.mode == "L" and image.getpixel((0, 0)) == 255 and image.getpixel((0, 3)) == 0
+    with pytest.raises(ValueError):
+        png_masks(np.ones((1, 4, 4, 3)))
 
 
 def test_live_inputs_are_filed_into_the_inputs_folder_and_deduped(
@@ -102,7 +119,7 @@ def test_no_inputs_folder_leaves_them_unfiled(
     credentials.store_api_key("default", LIVE_KEY)
     (asset,) = upload(factory, frames(1), inputs_folder=None)
     assert stub.assets[asset].folders == set() and stub.folders == {}
-    assert ("GET", "/v1/me") not in stub.calls
+    assert stub.assets[asset].project_id == "proj_default"
 
 
 def test_a_test_credential_uploads_into_its_sandbox_unfiled(

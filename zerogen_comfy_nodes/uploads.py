@@ -5,11 +5,12 @@ uploads it before building the run's body (design section 5). The SDK's `uploads
 the SHA-256 first, so an identical file the project already has is reused without sending its
 bytes again; encoding is deterministic so a re-run of the same frame hits that.
 
-Where inputs go is decided here and nowhere else: the run's project (the organization's default
-when the node names none), filed into the user's inputs folder (`Settings.inputs_folder`,
-default `ComfyUI inputs`) so a depth pass or a frame fed to a video model stays out of Unfiled.
-When the API can mark an upload as a hidden run input (design section 7, gap 2), switch it here.
-The API sandbox has no folders, so a test credential's inputs go to the sandbox unfiled.
+Where inputs go is decided here and nowhere else (`Destinations` resolves the IDs): the run's
+project (the organization's default when the node names none), filed into the user's inputs
+folder (`Settings.inputs_folder`, default `ComfyUI inputs`) so a depth pass or a frame fed to a
+video model stays out of Unfiled. When the API can mark an upload as a hidden run input (design
+section 7, gap 2), switch it here. The API sandbox has no folders, so a test credential's inputs
+go to the sandbox unfiled.
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from zerogen import AsyncZeroGen
 
+    from .destinations import Destinations
     from .engine import Progress, Watcher
 
 PNG_COMPRESS_LEVEL = 4
@@ -66,11 +68,17 @@ def png_frames(images: Any) -> list[Media]:
     return frames
 
 
-@dataclass(frozen=True)
-class Destination:
-    project_id: str | None
-    """None: the API's default, which for a test credential is its sandbox."""
-    folder_id: str | None
+def png_masks(masks: Any) -> list[Media]:
+    """Each mask of a ComfyUI `MASK` batch (B, H, W floats, 1 where selected) as a greyscale
+    PNG, white where selected."""
+    import numpy as np
+
+    batch = masks.detach().cpu().numpy() if hasattr(masks, "detach") else np.asarray(masks)
+    if batch.ndim == 2:
+        batch = batch[None]
+    if batch.ndim != 3:
+        raise ValueError(f"A MASK is a batch of masks shaped [B, H, W]; got {batch.shape}.")
+    return png_frames(batch[..., None])
 
 
 class Uploads:
@@ -81,6 +89,7 @@ class Uploads:
         client: AsyncZeroGen,
         watch: Watcher,
         progress: Progress,
+        destinations: Destinations,
         *,
         project_id: str | None,
         inputs_folder: str | None,
@@ -88,42 +97,15 @@ class Uploads:
         self._client = client
         self._watch = watch
         self._progress = progress
+        self._destinations = destinations
         self._project_id = project_id
         self._inputs_folder = inputs_folder
-        self._destination: Destination | None = None
-        self._lock = asyncio.Lock()
-
-    async def destination(self) -> Destination:
-        """Where this node's inputs go, worked out once: a credential read, and for a live one,
-        the default project when the node names none and the inputs folder."""
-        async with self._lock:
-            if self._destination is None:
-                self._destination = await self._find_destination()
-            return self._destination
-
-    async def _find_destination(self) -> Destination:
-        if self._inputs_folder is None:
-            return Destination(self._project_id, None)
-        me = await self._watch(self._client.me())
-        if me.sandbox is not None:
-            return Destination(None, None)  # the sandbox has no folders
-        project_id = self._project_id or await self._default_project()
-        self._progress.update("preparing inputs", f"folder {self._inputs_folder}")
-        folder = await self._watch(
-            self._client.folders.ensure_path(project_id, self._inputs_folder)
-        )
-        return Destination(project_id, folder.id)
-
-    async def _default_project(self) -> str:
-        async for project in self._client.projects.list():
-            if project.default:
-                return project.id
-        raise RuntimeError("The organization has no default project.")
 
     async def media(self, media: Media) -> str:
         """Uploads `media`, or finds the identical file already in the project, and returns the
         Library asset to send as a run input."""
-        destination = await self.destination()
+        project_id = await self._destinations.project(self._project_id)
+        folder_id = await self._destinations.folder(self._project_id, self._inputs_folder)
         self._progress.update("uploading", media.filename)
         ready = await self._watch(
             self._client.uploads.upload(
@@ -131,8 +113,8 @@ class Uploads:
                 filename=media.filename,
                 mime_type=media.mime_type,
                 sha256=media.sha256,
-                project_id=destination.project_id,
-                folder_id=destination.folder_id,
+                project_id=project_id,
+                folder_id=folder_id,
             )
         )
         return ready.input_asset_id
@@ -140,4 +122,9 @@ class Uploads:
     async def images(self, images: Any) -> list[str]:
         """Each frame of an `IMAGE` batch, uploaded in order; one asset ID per frame."""
         frames = await asyncio.to_thread(png_frames, images)
+        return [await self.media(frame) for frame in frames]
+
+    async def masks(self, masks: Any) -> list[str]:
+        """Each mask of a `MASK` batch, uploaded in order; one asset ID per mask."""
+        frames = await asyncio.to_thread(png_masks, masks)
         return [await self.media(frame) for frame in frames]

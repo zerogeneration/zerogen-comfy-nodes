@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import logging
 import time
 from collections.abc import Awaitable, Callable
@@ -29,6 +30,7 @@ import zerogen
 from zerogen import AsyncZeroGen, ZeroGenError
 
 from .body import check_number, request_key
+from .destinations import Destinations
 from .journal import IN_FLIGHT, REUSED, Journal
 from .money import micro, usd
 from .settings import MAX_CAP_USD, Capability, OnCancel, Settings
@@ -445,12 +447,17 @@ class NodeSession:
     watch: Watcher
     progress: Progress
 
+    @functools.cached_property
+    def destinations(self) -> Destinations:
+        return Destinations(self.client, self.watch)
+
     def uploads(self, project_id: str | None) -> Uploads:
         """Uploads for this node's local inputs, into the run's project `project_id`."""
         return Uploads(
             self.client,
             self.watch,
             self.progress,
+            self.destinations,
             project_id=project_id,
             inputs_folder=self.settings.inputs_folder,
         )
