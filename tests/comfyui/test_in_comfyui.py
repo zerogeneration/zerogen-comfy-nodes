@@ -1,0 +1,199 @@
+"""The pack inside a real ComfyUI, on the offline stub.
+
+Runs only with `COMFYUI_DIR` naming a ComfyUI checkout whose requirements are installed in this
+Python (or in `COMFYUI_PYTHON`). CI runs it on the oldest and the newest ComfyUI the pack supports.
+It checks what the unit tests can't: that ComfyUI loads the pack, serves its routes and web
+folder, and tells a running prompt which user queued it, in multi-user mode.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import time
+import uuid
+from collections.abc import Iterator
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+
+from tests.support import TEST_KEY
+
+pytestmark = pytest.mark.comfyui
+
+COMFYUI_DIR = os.environ.get("COMFYUI_DIR")
+ROOT = Path(__file__).resolve().parents[2]
+PACK_FILES = ("__init__.py", "pyproject.toml", "requirements.txt", "LICENSE")
+PACK_DIRS = ("zerogen_comfy_nodes", "web")
+
+if not COMFYUI_DIR:
+    pytest.skip("set COMFYUI_DIR to run the pack in ComfyUI", allow_module_level=True)
+
+
+@dataclass
+class Comfy:
+    url: str
+    log: Path
+
+    def http(self, user: str | None = None) -> httpx.Client:
+        headers = {"comfy-user": user} if user else {}
+        return httpx.Client(base_url=self.url, headers=headers, timeout=30)
+
+    def log_text(self) -> str:
+        return self.log.read_text(encoding="utf-8", errors="replace")
+
+
+def _free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def _install(base: Path) -> None:
+    nodes = base / "custom_nodes"
+    pack = nodes / "zerogen-comfy-nodes"
+    pack.mkdir(parents=True)
+    for name in PACK_FILES:
+        shutil.copy2(ROOT / name, pack / name)
+    for name in PACK_DIRS:
+        shutil.copytree(ROOT / name, pack / name, ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copytree(Path(__file__).parent / "probe_pack", nodes / "zerogen_probe")
+
+
+@pytest.fixture(scope="module")
+def comfy(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Comfy]:
+    base = tmp_path_factory.mktemp("comfy")
+    _install(base)
+    port = _free_port()
+    log = base / "comfyui.log"
+    command = [
+        os.environ.get("COMFYUI_PYTHON", sys.executable),
+        str(Path(COMFYUI_DIR) / "main.py"),
+        "--cpu",
+        "--listen", "127.0.0.1",
+        "--port", str(port),
+        "--base-directory", str(base),
+        "--database-url", f"sqlite:///{(base / 'comfyui.db').as_posix()}",
+        "--disable-auto-launch",
+        "--multi-user",
+        "--disable-all-custom-nodes",
+        "--whitelist-custom-nodes", "zerogen-comfy-nodes", "zerogen_probe",
+    ]  # fmt: skip
+    env = {k: v for k, v in os.environ.items() if not k.startswith("ZEROGEN_")}
+    env["ZEROGEN_COMFY_BACKEND"] = "stub"
+    env["PYTHONIOENCODING"] = "utf-8"
+    with open(log, "w", encoding="utf-8") as out:
+        process = subprocess.Popen(
+            command, cwd=COMFYUI_DIR, env=env, stdout=out, stderr=subprocess.STDOUT
+        )
+    comfy = Comfy(f"http://127.0.0.1:{port}", log)
+    try:
+        deadline = time.time() + 300
+        while True:
+            if process.poll() is not None:
+                pytest.fail(
+                    f"ComfyUI exited with {process.returncode}:\n{comfy.log_text()[-4000:]}"
+                )
+            try:
+                if httpx.get(comfy.url + "/system_stats", timeout=2).status_code == 200:
+                    break
+            except httpx.TransportError:
+                pass
+            if time.time() > deadline:
+                pytest.fail(f"ComfyUI didn't start:\n{comfy.log_text()[-4000:]}")
+            time.sleep(1)
+        yield comfy
+    finally:
+        process.terminate()
+        try:
+            process.wait(30)
+        except subprocess.TimeoutExpired:
+            process.kill()
+        print(comfy.log_text()[-6000:])  # shown by pytest when a test failed
+
+
+def _new_user(comfy: Comfy, name: str) -> str:
+    with comfy.http() as http:
+        response = http.post("/users", json={"username": f"{name}-{uuid.uuid4().hex[:6]}"})
+        response.raise_for_status()
+        return response.json()
+
+
+def _sign_in(comfy: Comfy, user: str) -> None:
+    with comfy.http(user) as http:
+        started = http.post("/zerogen/signin/start", json={"test": True}).json()
+        deadline = time.time() + 30
+        while time.time() < deadline:
+            state = http.get("/zerogen/signin/status", params={"id": started["id"]}).json()
+            if state["state"] != "pending":
+                break
+            time.sleep(0.5)
+        assert state["state"] == "signed_in", state
+
+
+def _run(comfy: Comfy, user: str, prompt: dict[str, Any], **extra: Any) -> dict[str, Any]:
+    with comfy.http(user) as http:
+        response = http.post("/prompt", json={"prompt": prompt, "extra_data": extra})
+        assert response.status_code == 200, response.text
+        prompt_id = response.json()["prompt_id"]
+        deadline = time.time() + 60
+        while time.time() < deadline:
+            history = http.get(f"/history/{prompt_id}").json()
+            if prompt_id in history and history[prompt_id]["status"].get("completed") is not None:
+                return history[prompt_id]
+            time.sleep(0.5)
+    raise AssertionError("the prompt never finished")
+
+
+def _probes(*labels: str) -> dict[str, Any]:
+    return {
+        str(i): {"class_type": "ZeroGenTest_Probe", "inputs": {"label": label}}
+        for i, label in enumerate(labels, start=1)
+    }
+
+
+def test_comfyui_loads_the_pack(comfy: Comfy) -> None:
+    log = comfy.log_text()
+    assert "ZeroGen Nodes: requests go to the offline stub." in log
+    assert "IMPORT FAILED" not in log and "Cannot import" not in log
+    with comfy.http() as http:
+        scripts = http.get("/extensions").json()
+        assert any(s.endswith("/zerogen.js") for s in scripts), scripts
+
+
+def test_routes_answer_per_user(comfy: Comfy) -> None:
+    alice = _new_user(comfy, "alice")
+    with comfy.http(alice) as http:
+        account = http.get("/zerogen/account").json()
+        assert account["signed_in"] is False and account["stub"] is True
+        stored = http.post("/zerogen/key", json={"api_key": TEST_KEY})
+        assert stored.status_code == 200 and TEST_KEY not in stored.text
+        assert http.get("/zerogen/account").json()["credential"] == "api_key"
+    with comfy.http("nobody-at-all") as http:
+        assert http.get("/zerogen/account").status_code == 403
+
+
+def test_a_prompt_runs_with_the_credential_of_the_user_who_queued_it(comfy: Comfy) -> None:
+    alice, bob = _new_user(comfy, "alice"), _new_user(comfy, "bob")
+    _sign_in(comfy, alice)
+    # The body can't name another user: only the comfy-user header counts.
+    entry = _run(comfy, alice, _probes("first", "second"), zerogen_user=bob)
+    assert entry["status"]["status_str"] == "success", entry["status"]
+    reports = [out["zerogen_probe"][0] for out in entry["outputs"].values()]
+    assert {r["user"] for r in reports} == {alice}
+    assert {r["organization"] for r in reports} == {"org_stub"}
+    # Both nodes shared the prompt's one client.
+    assert len({r["client"] for r in reports}) == 1
+
+
+def test_a_user_without_a_credential_is_told_to_sign_in(comfy: Comfy) -> None:
+    carol = _new_user(comfy, "carol")
+    entry = _run(comfy, carol, _probes("only"))
+    assert entry["status"]["status_str"] == "error"
+    assert "Not signed in to ZeroGen" in str(entry["status"]["messages"])

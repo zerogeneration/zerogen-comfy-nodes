@@ -1,0 +1,65 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  unit:
+    name: Unit tests (Python ${{ matrix.python }}, ${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, python: "3.10" }
+          - { os: ubuntu-latest, python: "3.13" }
+          - { os: windows-latest, python: "3.13" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install -r requirements.txt "pytest>=8.3" "ruff>=0.14" "aiohttp>=3.11.8" "tomli>=2; python_version < '3.11'"
+      - run: ruff check .
+      - run: ruff format --check .
+      - run: python -m pytest
+
+  comfyui:
+    name: In ComfyUI ${{ matrix.comfyui }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The oldest ComfyUI the pack supports: pyproject.toml's requires-comfyui.
+          - { comfyui: v0.18.1, python: "3.12" }
+          - { comfyui: latest, python: "3.13" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Find the ComfyUI release
+        id: release
+        run: |
+          tag="${{ matrix.comfyui }}"
+          if [ "$tag" = latest ]; then
+            tag=$(git ls-remote --tags --refs https://github.com/Comfy-Org/ComfyUI.git 'v*' \
+              | sed 's|.*refs/tags/||' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "ComfyUI $tag"
+      - run: git clone --depth 1 --branch "${{ steps.release.outputs.tag }}" https://github.com/Comfy-Org/ComfyUI.git "$RUNNER_TEMP/ComfyUI"
+      - run: python -m pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cpu
+      - run: python -m pip install -r "$RUNNER_TEMP/ComfyUI/requirements.txt" -r requirements.txt "pytest>=8.3"
+      - run: python -m pytest tests/comfyui -m comfyui
+        env:
+          COMFYUI_DIR: ${{ runner.temp }}/ComfyUI

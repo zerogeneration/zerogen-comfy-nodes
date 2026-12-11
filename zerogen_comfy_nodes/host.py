@@ -1,0 +1,150 @@
+"""The pack's ties to ComfyUI: its folders, the user who queued a prompt, and the pack's routes.
+
+The only module that imports ComfyUI. It relies on ComfyUI internals that the pack's CI checks on
+the oldest and newest ComfyUI it supports:
+
+- `folder_paths.get_system_user_directory`, a folder ComfyUI never serves over HTTP;
+- `PromptServer.instance`: its routes, its aiohttp app's middlewares, its on-prompt handlers,
+  its user manager and its prompt queue;
+- `comfy_execution.utils.get_executing_context`, for the running prompt's ID.
+
+ComfyUI gives node code no user. In multi-user mode the pack copies the `comfy-user` header of a
+`POST /prompt` into the prompt's `extra_data` with a middleware and an on-prompt handler; that's
+an unofficial hook. `comfy-user` isn't authentication (anyone who can reach ComfyUI can send
+another user's ID), so per-user credentials give attribution among trusted artists, not isolation.
+"""
+
+from __future__ import annotations
+
+import contextvars
+import logging
+import os
+from typing import Any
+
+import folder_paths
+from aiohttp import web
+from comfy.cli_args import args
+from comfy_execution.utils import get_executing_context
+from server import PromptServer
+
+from .account import Account
+from .backend import Backend, from_environment
+from .clients import ClientFactory, PromptClients
+from .credentials import CredentialStore, UnknownUser
+from .routes import add_routes
+
+log = logging.getLogger("zerogen_comfy_nodes")
+
+USER_KEY = "zerogen_user"
+"""Where the queuing user goes in a prompt's `extra_data`."""
+
+_request_user: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "zerogen_request_user", default=None
+)
+
+
+class Pack:
+    """What the pack keeps for the life of the ComfyUI process."""
+
+    def __init__(self, backend: Backend, root: str) -> None:
+        self.backend = backend
+        self.credentials = CredentialStore(root, backend.base_url)
+        self.clients = ClientFactory(backend, self.credentials)
+        self.prompt_clients = PromptClients(self.clients)
+        self.account = Account(backend, self.credentials, self.clients)
+
+
+_PACK: Pack | None = None
+
+
+def pack() -> Pack:
+    if _PACK is None:
+        raise RuntimeError("ZeroGen Nodes isn't set up; ComfyUI calls setup() when it loads it.")
+    return _PACK
+
+
+def setup() -> Pack:
+    """Called once when ComfyUI loads the pack, before its server starts."""
+    global _PACK
+    if _PACK is not None:
+        return _PACK
+    root = folder_paths.get_system_user_directory("zerogen")
+    os.makedirs(root, mode=0o700, exist_ok=True)  # ComfyUI doesn't create it
+    _PACK = Pack(from_environment(), root)
+    _install_user_hook()
+    add_routes(PromptServer.instance.routes, _PACK.account, request_user)
+    where = "the offline stub" if _PACK.backend.is_stub else _PACK.backend.base_url
+    log.info("ZeroGen Nodes: requests go to %s.", where)
+    return _PACK
+
+
+# ---------------------------------------------------------------------- users
+def request_user(request: web.Request) -> str:
+    """The ComfyUI user a route request comes from. Raises `UnknownUser`."""
+    try:
+        return PromptServer.instance.user_manager.get_request_user_id(request)
+    except KeyError as error:
+        raise UnknownUser("ComfyUI doesn't know that user.") from error
+
+
+def prompt_user(prompt_id: str) -> str:
+    """The ComfyUI user who queued the running prompt `prompt_id`."""
+    if not args.multi_user:
+        return "default"
+    extra = _running_extra_data(prompt_id)
+    user = extra.get(USER_KEY) if extra is not None else None
+    if not isinstance(user, str) or not user:
+        raise UnknownUser(
+            "ComfyUI is in multi-user mode, and this prompt doesn't say which user queued it. "
+            "Send the comfy-user header with POST /prompt."
+        )
+    return user
+
+
+def running_prompt_id() -> str | None:
+    context = get_executing_context()
+    return context.prompt_id if context is not None else None
+
+
+def _running_extra_data(prompt_id: str) -> dict[str, Any] | None:
+    running, _ = PromptServer.instance.prompt_queue.get_current_queue_volatile()
+    for item in running:
+        if item[1] == prompt_id:
+            return item[3] if isinstance(item[3], dict) else {}
+    return None
+
+
+@web.middleware
+async def _remember_prompt_user(request: web.Request, handler: Any) -> web.StreamResponse:
+    token = None
+    if request.method == "POST" and request.path in ("/prompt", "/api/prompt"):
+        try:
+            user: str | None = request_user(request)
+        except UnknownUser:
+            user = None
+        token = _request_user.set(user)
+    try:
+        return await handler(request)
+    finally:
+        if token is not None:
+            _request_user.reset(token)
+
+
+def _on_prompt(json_data: dict[str, Any]) -> dict[str, Any]:
+    extra = json_data.setdefault("extra_data", {})
+    if isinstance(extra, dict):
+        # Always the header's user, never one the body names.
+        extra.pop(USER_KEY, None)
+        user = _request_user.get()
+        if user:
+            extra[USER_KEY] = user
+    return json_data
+
+
+def _install_user_hook() -> None:
+    server = PromptServer.instance
+    try:
+        server.app.middlewares.append(_remember_prompt_user)
+    except RuntimeError:  # the app is frozen: prompts in multi-user mode then fail clearly
+        log.warning("ZeroGen Nodes couldn't see who queues prompts; multi-user mode won't work.")
+    server.add_on_prompt_handler(_on_prompt)

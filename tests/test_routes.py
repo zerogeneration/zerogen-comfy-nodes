@@ -1,0 +1,102 @@
+"""The account routes over HTTP, on a plain aiohttp app standing in for ComfyUI's server."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+from collections.abc import Awaitable, Callable
+from typing import Any
+
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
+
+from tests.support import TEST_KEY
+from zerogen_comfy_nodes.account import Account
+from zerogen_comfy_nodes.credentials import UnknownUser
+from zerogen_comfy_nodes.routes import add_routes
+from zerogen_comfy_nodes.stub import StubApi
+
+Scenario = Callable[[TestClient], Awaitable[None]]
+
+
+def request_user(request: web.Request) -> str:
+    user = request.headers.get("comfy-user", "default")
+    if user == "nobody":
+        raise UnknownUser("ComfyUI doesn't know that user.")
+    return user
+
+
+def serve(account: Account, scenario: Scenario) -> None:
+    async def main() -> None:
+        routes = web.RouteTableDef()
+        add_routes(routes, account, request_user)
+        app = web.Application()
+        app.add_routes(routes)
+        async with TestClient(TestServer(app)) as client:
+            await scenario(client)
+
+    asyncio.run(main())
+
+
+async def body(response: Any) -> dict[str, Any]:
+    return json.loads(await response.text())
+
+
+def test_sign_in_round_trip(account: Account, stub: StubApi) -> None:
+    async def scenario(client: TestClient) -> None:
+        assert (await body(await client.get("/zerogen/account")))["signed_in"] is False
+        started = await body(await client.post("/zerogen/signin/start", json={"test": True}))
+        assert started["mode"] == "test"
+        deadline = time.time() + 10
+        while True:
+            status = await body(
+                await client.get("/zerogen/signin/status", params={"id": started["id"]})
+            )
+            if status["state"] != "pending" or time.time() > deadline:
+                break
+            await asyncio.sleep(0.02)
+        assert status["state"] == "signed_in"
+        account_ = await body(await client.get("/zerogen/account", params={"fresh": "1"}))
+        assert account_["signed_in"] and account_["mode"] == "test"
+        signed_out = await body(await client.post("/zerogen/signout", json={}))
+        assert signed_out["signed_in"] is False
+
+    serve(account, scenario)
+
+
+def test_a_key_is_never_sent_back(account: Account) -> None:
+    async def scenario(client: TestClient) -> None:
+        response = await client.post("/zerogen/key", json={"api_key": TEST_KEY})
+        assert response.status == 200
+        assert TEST_KEY not in await response.text()
+        assert TEST_KEY not in await (await client.get("/zerogen/account")).text()
+
+    serve(account, scenario)
+
+
+def test_users_are_kept_apart(account: Account) -> None:
+    async def scenario(client: TestClient) -> None:
+        await client.post(
+            "/zerogen/key", json={"api_key": TEST_KEY}, headers={"comfy-user": "alice_1"}
+        )
+        alice = await body(await client.get("/zerogen/account", headers={"comfy-user": "alice_1"}))
+        bob = await body(await client.get("/zerogen/account", headers={"comfy-user": "bob_2"}))
+        assert alice["signed_in"] and not bob["signed_in"]
+
+    serve(account, scenario)
+
+
+def test_refusals_are_json(account: Account) -> None:
+    async def scenario(client: TestClient) -> None:
+        unknown = await client.get("/zerogen/account", headers={"comfy-user": "nobody"})
+        assert unknown.status == 403
+        assert (await body(unknown))["error"]["code"] == "unknown_user"
+        bad = await client.post("/zerogen/key", json={"api_key": "nope"})
+        assert bad.status == 400 and (await body(bad))["error"]["code"] == "invalid_key"
+        missing = await client.get("/zerogen/signin/status", params={"id": "nope"})
+        assert missing.status == 404
+        not_json = await client.post("/zerogen/key", data="{")
+        assert not_json.status == 400
+
+    serve(account, scenario)

@@ -1,0 +1,166 @@
+// ZeroGen Nodes: the account dialog. It calls only the pack's routes, through api.fetchApi, which
+// sends the comfy-user header; no key or token ever reaches the browser.
+import { app } from "../../scripts/app.js";
+import { api } from "../../scripts/api.js";
+
+const h = (tag, attrs = {}, ...kids) => {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === "class") el.className = v;
+    else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (v !== undefined && v !== null && v !== false) el.setAttribute(k, v === true ? "" : v);
+  }
+  for (const kid of kids.flat()) {
+    if (kid === null || kid === undefined || kid === false) continue;
+    el.append(kid.nodeType ? kid : document.createTextNode(String(kid)));
+  }
+  return el;
+};
+
+async function call(path, body) {
+  const options = body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
+  const response = await api.fetchApi(path, options);
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw Object.assign(new Error(data?.error?.message || response.statusText), { code: data?.error?.code });
+  return data;
+}
+
+const safeUrl = (url) => (typeof url === "string" && url.startsWith("https://") ? url : null);
+
+const CSS = `
+.zg-overlay{position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:10000;display:flex;align-items:center;justify-content:center;font-family:Inter,system-ui,sans-serif}
+.zg-dialog{width:520px;max-width:92vw;max-height:86vh;overflow:auto;background:#1f1f22;color:#e6e6e6;border:1px solid #3a3a40;border-radius:12px}
+.zg-head{display:flex;align-items:center;gap:10px;padding:16px 20px;border-bottom:1px solid #313137}
+.zg-head h2{font-size:16px;margin:0;font-weight:600;flex:1}
+.zg-x{background:none;border:0;color:#aaa;font-size:20px;cursor:pointer}
+.zg-body{padding:18px 20px;display:flex;flex-direction:column;gap:14px;font-size:13.5px;line-height:1.45}
+.zg-muted{color:#9a9aa3;font-size:12.5px}
+.zg-error{color:#ffb3b6}
+.zg-btn{background:#2c2c33;border:1px solid #44444c;color:#eee;border-radius:8px;padding:8px 14px;font-size:13.5px;cursor:pointer}
+.zg-btn.primary{background:#7c5cff;border-color:#7c5cff;color:#fff;font-weight:600}
+.zg-row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.zg-card{background:#26262b;border:1px solid #34343a;border-radius:10px;padding:14px 16px}
+.zg-code{font:600 30px/1.2 ui-monospace,Consolas,monospace;letter-spacing:4px;text-align:center;padding:14px;background:#141416;border:1px dashed #4a4a52;border-radius:10px}
+.zg-input{background:#141416;border:1px solid #44444c;color:#eee;border-radius:8px;padding:8px 10px;font-size:13.5px;flex:1;min-width:0}
+.zg-pill{border-radius:999px;padding:2px 9px;font-size:11.5px;font-weight:700}
+.zg-pill.test{background:#e0a526;color:#1b1400}.zg-pill.live{background:#2f9e6f;color:#04150d}
+.zg-kv{display:grid;grid-template-columns:110px 1fr;gap:6px 12px;align-items:center}
+.zg-kv>span:nth-child(odd){color:#9a9aa3}
+`;
+
+function modal(title) {
+  const body = h("div", { class: "zg-body" });
+  const dialog = { body, onClose: [] };
+  const onKey = (e) => { if (e.key === "Escape") { e.stopPropagation(); dialog.close(); } };
+  const overlay = h("div", { class: "zg-overlay", onmousedown: (e) => e.target === overlay && dialog.close() },
+    h("div", { class: "zg-dialog", role: "dialog", "aria-modal": "true", "aria-label": title },
+      h("div", { class: "zg-head" }, h("h2", {}, title), h("button", { class: "zg-x", "aria-label": "Close", onclick: () => dialog.close() }, "×")),
+      body));
+  dialog.close = () => { dialog.onClose.forEach((f) => f()); overlay.remove(); document.removeEventListener("keydown", onKey, true); };
+  document.addEventListener("keydown", onKey, true);
+  document.body.append(overlay);
+  return dialog;
+}
+
+let open = null;
+
+async function openAccount() {
+  open?.close();
+  const dialog = (open = modal("ZeroGen account"));
+  let poll = null;
+  dialog.onClose.push(() => { clearInterval(poll); open = null; });
+  const show = (...nodes) => dialog.body.replaceChildren(...nodes.flat().filter(Boolean));
+  const failed = (error, back) => show(h("div", { class: "zg-card zg-error" }, `${error.code ? error.code + ": " : ""}${error.message}`), h("button", { class: "zg-btn", onclick: back }, "Back"));
+
+  show(h("div", {}, "Checking your ZeroGen account…"));
+  render(await call("/zerogen/account?fresh=1").catch((e) => ({ signed_in: false, error: { message: e.message } })));
+
+  function render(account) {
+    return account.signed_in ? signedIn(account) : signedOut(account);
+  }
+
+  function signedOut(account) {
+    const test = h("input", { type: "checkbox", id: "zg-test", checked: true });
+    const key = h("input", { class: "zg-input", type: "password", placeholder: "zg_test_… or zg_live_…", autocomplete: "off", spellcheck: "false" });
+    const keyMessage = h("div", { class: "zg-muted" });
+    const keyBox = h("div", { class: "zg-card", hidden: true },
+      h("div", { class: "zg-row" }, key, h("button", { class: "zg-btn", onclick: async () => {
+        keyMessage.textContent = "Checking the key with ZeroGen…";
+        try { const a = await call("/zerogen/key", { api_key: key.value }); key.value = ""; render(a); }
+        catch (e) { key.value = ""; keyMessage.textContent = e.message; }
+      } }, "Save key")),
+      keyMessage,
+      h("div", { class: "zg-muted" }, "Kept on this ComfyUI server in user/__zerogen, which ComfyUI never serves, and never shown again or saved in workflows or images."));
+    show(
+      h("div", {}, "Sign in to run ZeroGen models from your graphs. Runs are billed to your ZeroGen organization."),
+      account.error ? h("div", { class: "zg-card zg-error" }, account.error.message) : null,
+      account.sign_in_available ? h("div", { class: "zg-row" },
+        h("button", { class: "zg-btn primary", onclick: () => signIn(test.checked) }, "Sign in with ZeroGen"),
+        account.test_sign_in_available ? h("label", { class: "zg-row zg-muted", for: "zg-test" }, test, "Test mode: placeholder media, nothing charged") : null) : null,
+      h("div", {}, h("button", { class: "zg-btn", onclick: () => { keyBox.hidden = !keyBox.hidden; key.focus(); } }, "Use an API key instead")),
+      keyBox,
+      h("div", { class: "zg-muted" }, `API: ${account.api}${account.stub ? " (offline stub)" : ""}`));
+  }
+
+  async function signIn(test) {
+    show(h("div", {}, "Starting Sign in with ZeroGen…"));
+    let started;
+    try { started = await call("/zerogen/signin/start", { test }); }
+    catch (e) { return failed(e, () => openAccount()); }
+    const link = safeUrl(started.verification_uri);
+    const complete = safeUrl(started.verification_uri_complete) || link;
+    show(
+      h("div", {}, "On any device, open ", link ? h("a", { href: link, target: "_blank", rel: "noopener" }, link) : "the sign-in page", " and confirm this code:"),
+      h("div", { class: "zg-code" }, started.user_code),
+      h("div", { class: "zg-row" },
+        complete ? h("button", { class: "zg-btn primary", onclick: () => window.open(complete, "_blank", "noopener") }, "Open the sign-in page") : null,
+        h("span", { class: "zg-muted" }, "Waiting for you to confirm…")),
+      h("div", {}, h("button", { class: "zg-btn", onclick: async () => {
+        clearInterval(poll);
+        await call("/zerogen/signin/cancel", { id: started.id }).catch(() => {});
+        openAccount();
+      } }, "Cancel")));
+    poll = setInterval(async () => {
+      let status;
+      try { status = await call(`/zerogen/signin/status?id=${encodeURIComponent(started.id)}`); } catch { return; }
+      if (status.state === "signed_in") { clearInterval(poll); render(await call("/zerogen/account?fresh=1")); }
+      else if (status.state === "error") { clearInterval(poll); failed(status.error, () => openAccount()); }
+    }, 1000);
+  }
+
+  function signedIn(account) {
+    const test = account.mode === "test";
+    const how = account.credential === "signin" ? `Signed in with ZeroGen${account.app ? ` (${account.app.name})` : ""}`
+      : account.credential === "env" ? "API key from ZEROGEN_API_KEY"
+      : `API key${account.key_name ? ` “${account.key_name}”` : ""}, kept on this server`;
+    const organization = account.credential === "signin" && account.organizations.length > 1
+      ? h("select", { class: "zg-input", onchange: async (e) => {
+        try { render(await call("/zerogen/organization", { id: e.target.value })); } catch (err) { failed(err, () => openAccount()); }
+      } }, account.organizations.map((o) => h("option", { value: o.id, selected: o.id === account.organization.id }, o.name)))
+      : h("b", {}, account.organization.name);
+    show(
+      h("div", { class: "zg-card zg-kv" },
+        h("span", {}, "Organization"), organization,
+        h("span", {}, "Mode"), h("span", {}, h("span", { class: `zg-pill ${test ? "test" : "live"}` }, test ? "TEST" : "LIVE"), " ",
+          h("span", { class: "zg-muted" }, test ? "Placeholder media, nothing charged, your API sandbox only" : "Runs are charged to this organization")),
+        h("span", {}, "Credential"), h("span", {}, how),
+        h("span", {}, "API"), h("span", { class: "zg-muted" }, `${account.api}${account.stub ? " (offline stub)" : ""}`)),
+      account.warning ? h("div", { class: "zg-card zg-error" }, account.warning.message) : null,
+      h("div", { class: "zg-row" },
+        h("button", { class: "zg-btn", onclick: () => dialog.close() }, "Done"),
+        account.credential === "env" ? h("span", { class: "zg-muted" }, "Unset ZEROGEN_API_KEY to use another credential.")
+          : h("button", { class: "zg-btn", onclick: async () => {
+            try { render(await call("/zerogen/signout", {})); } catch (e) { failed(e, () => openAccount()); }
+          } }, account.credential === "signin" ? "Sign out" : "Forget key")));
+  }
+}
+
+app.registerExtension({
+  name: "zerogen.comfy-nodes",
+  commands: [{ id: "zerogen.account", label: "ZeroGen: Account", icon: "pi pi-user", function: () => openAccount() }],
+  menuCommands: [{ path: ["Extensions", "ZeroGen"], commands: ["zerogen.account"] }],
+  actionBarButtons: [{ icon: "pi pi-user", label: "ZeroGen", tooltip: "ZeroGen account", onClick: () => openAccount() }],
+  setup() {
+    document.head.append(h("style", { id: "zerogen-css" }, CSS));
+  },
+});
