@@ -46,6 +46,28 @@ organization can't run that model; the node then fails when it runs and says
 so. The list is cached for ten minutes; **Refresh** in the picker reads it
 again.
 
+## ZeroGen Image
+
+Runs a ZeroGen image model and returns its images. The outputs also land in
+your ZeroGen Library, in the node's project and folder (blank uses your
+settings).
+
+- **Inputs by role.** `source`, `reference` and `mask` each take local media,
+  which the node uploads into the run's project (filed under your inputs
+  folder), or ZeroGen assets from another ZeroGen node. Each frame of an
+  `IMAGE` batch is one input.
+- **Common settings.** `aspect_ratio`, `resolution` and `count` can be typed
+  or wired; `auto` leaves a setting to the model. `settings` takes any other
+  request field as JSON, such as `{"parameters": {"steps": 4}}`.
+- **Re-rolls.** `variation` counts up after each queue, so each queue makes a
+  new take. The same variation reuses the take it made, even after a restart.
+  For models that take a seed, `variation` is the seed.
+- **Cost.** The line at the bottom of the node shows the quote. `max_cost_usd`
+  refuses a run quoted over it; 0 uses your setting. Test credentials show
+  "Test: no charge".
+- **Outputs.** `images`, the ZeroGen `assets`, and `run_info`: the run, how it
+  ended, what it cost, and any failed output's error.
+
 ## Settings
 
 Open **ZeroGen: Settings**, or **Settings…** in the account dialog. Each

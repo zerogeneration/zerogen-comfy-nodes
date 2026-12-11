@@ -17,9 +17,12 @@ import zerogen
 from aiohttp import web
 
 from .account import Account, AccountError, describe
+from .body import InvalidRequest
 from .clients import NotSignedIn
 from .credentials import UnknownUser
 from .models import CAPABILITIES, ModelCatalog
+from .quotes import QuoteBook, values_from_json
+from .settings import CAPABILITIES as RUN_CAPABILITIES
 from .settings import DEFAULTS, InvalidSettings, SettingsStore
 
 Handler = Callable[[web.Request], Awaitable[web.StreamResponse]]
@@ -30,6 +33,7 @@ class RouteContext:
     account: Account
     settings: SettingsStore
     models: ModelCatalog
+    quotes: QuoteBook
     request_user: Callable[[web.Request], str]
     """The ComfyUI user a request comes from; raises `UnknownUser`."""
     warnings: Callable[[web.Request], list[str]]
@@ -57,6 +61,26 @@ def _refusals(handler: Handler) -> Handler:
             return error(403, "unknown_user", str(refusal))
         except AccountError as refusal:
             return error(refusal.status, refusal.code, refusal.message)
+        except NotSignedIn as refusal:
+            return error(401, "not_signed_in", str(refusal))
+        except InvalidRequest as refusal:
+            return web.json_response(
+                {
+                    "error": {
+                        "code": "invalid_request",
+                        "message": str(refusal),
+                        "param": refusal.param,
+                    }
+                },
+                status=400,
+            )
+        except (
+            zerogen.ZeroGenError,
+            zerogen.ZeroGenConnectionError,
+            zerogen.LoginError,
+        ) as failure:
+            code, message = describe(failure)
+            return error(502, code, message)
         except InvalidSettings as refusal:
             return web.json_response(
                 {
@@ -109,18 +133,23 @@ def add_routes(routes: web.RouteTableDef, context: RouteContext) -> None:
                 400, "invalid_capability", f"capability is one of {', '.join(CAPABILITIES)}."
             )
         fresh = request.rel_url.query.get("fresh") == "1"
-        try:
-            listed = await context.models.list(user, capability, fresh=fresh)
-        except NotSignedIn as refusal:
-            return error(401, "not_signed_in", str(refusal))
-        except (
-            zerogen.ZeroGenError,
-            zerogen.ZeroGenConnectionError,
-            zerogen.LoginError,
-        ) as failure:
-            code, message = describe(failure)
-            return error(502, code, message)
-        return web.json_response(listed)
+        return web.json_response(await context.models.list(user, capability, fresh=fresh))
+
+    @routes.post("/zerogen/quote")
+    @_refusals
+    async def quote(request: web.Request) -> web.Response:
+        user = request_user(request)
+        body = await json_body(request)
+        capability = body.get("capability")
+        if capability not in RUN_CAPABILITIES:
+            return error(
+                400, "invalid_capability", f"capability is one of {', '.join(RUN_CAPABILITIES)}."
+            )
+        values = values_from_json(body)
+        settings = await asyncio.to_thread(context.settings.load, user)
+        connected = body.get("connected") is True
+        line = await context.quotes.quote(user, capability, values, settings, connected=connected)
+        return web.json_response(line)
 
     @routes.post("/zerogen/signin/start")
     @_refusals

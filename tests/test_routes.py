@@ -15,6 +15,7 @@ from tests.support import TEST_KEY
 from zerogen_comfy_nodes.account import Account
 from zerogen_comfy_nodes.credentials import UnknownUser
 from zerogen_comfy_nodes.models import ModelCatalog
+from zerogen_comfy_nodes.quotes import QuoteBook
 from zerogen_comfy_nodes.routes import RouteContext, add_routes
 from zerogen_comfy_nodes.settings import SettingsStore
 from zerogen_comfy_nodes.stub import StubApi
@@ -36,6 +37,7 @@ def serve(account: Account, scenario: Scenario) -> None:
             account=account,
             settings=SettingsStore(account.credentials),
             models=ModelCatalog(account.factory),
+            quotes=QuoteBook(account.factory),
             request_user=request_user,
             warnings=lambda request: ["a warning"],
         )
@@ -155,5 +157,50 @@ def test_the_model_picker_reads_the_user_s_catalog(account: Account) -> None:
         bad = await client.get("/zerogen/models?capability=music")
         assert bad.status == 400
         assert (await body(bad))["error"]["code"] == "invalid_capability"
+
+    serve(account, scenario)
+
+
+LIVE_KEY = "zg_live_" + "q" * 24
+
+
+def test_the_quote_line(account: Account, stub: StubApi) -> None:
+    async def scenario(client: TestClient) -> None:
+        image = {"capability": "image", "model_id": "stub/still-1/generate", "prompt": "a"}
+        refused = await client.post("/zerogen/quote", json=image)
+        assert (await body(refused))["error"]["code"] == "not_signed_in"
+        await client.post("/zerogen/key", json={"api_key": LIVE_KEY})
+        quoted = await body(await client.post("/zerogen/quote", json={**image, "count": 2}))
+        assert quoted["text"] == "Quote $0.08" and quoted["over_cap"] is False
+        assert quoted["cap_micro_usd"] == 2_000_000
+        capped = await body(
+            await client.post("/zerogen/quote", json={**image, "count": 2, "max_cost_usd": 0.05})
+        )
+        assert capped["text"] == "Quote $0.08, over the $0.05 cap" and capped["over_cap"]
+        assert stub.calls.count(("POST", "/v1/runs/quote")) == 1  # the same request, cached
+        connected = await body(
+            await client.post("/zerogen/quote", json={**image, "connected": True})
+        )
+        assert connected["text"] == "From $0.04"
+        edit = {**image, "model_id": "stub/still-1/edit", "connected": True}
+        assert (await body(await client.post("/zerogen/quote", json=edit)))["text"] == (
+            "Priced when run: its inputs aren't uploaded yet"
+        )
+        bad = await client.post("/zerogen/quote", json={**image, "aspect_ratio": "2:1"})
+        assert bad.status == 502 and (await body(bad))["error"]["code"] == "validation_failed"
+        bad = await client.post("/zerogen/quote", json={**image, "settings": "{"})
+        assert bad.status == 400 and (await body(bad))["error"]["code"] == "invalid_request"
+        bad = await client.post("/zerogen/quote", json={**image, "capability": "speech"})
+        assert (await body(bad))["error"]["code"] == "invalid_capability"
+
+    serve(account, scenario)
+
+
+def test_a_test_credential_quotes_nothing_charged(account: Account) -> None:
+    async def scenario(client: TestClient) -> None:
+        await client.post("/zerogen/key", json={"api_key": TEST_KEY})
+        image = {"capability": "image", "model_id": "stub/still-1/generate", "prompt": "a"}
+        quoted = await body(await client.post("/zerogen/quote", json=image))
+        assert quoted["text"] == "Test: no charge" and quoted["over_cap"] is False
 
     serve(account, scenario)

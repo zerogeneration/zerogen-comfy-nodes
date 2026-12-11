@@ -1,0 +1,174 @@
+"""The pack's nodes, as ComfyUI sees them. The work happens in `run_node`; this module turns
+ComfyUI's values into `RunValues` and the results into ComfyUI's types.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import torch
+from comfy_api.latest import io, ui
+
+from . import host
+from .models import PICKER
+from .run_node import MAX_COUNT, RunValues, check_values, run_image
+from .settings import MAX_CAP_USD
+
+Asset = io.Custom("ZEROGEN_ASSET")
+"""A tuple of `outputs.AssetRef`: a run's outputs, or assets from the Library."""
+
+MAX_VARIATION = 2**31 - 1
+
+
+def _role(widget: io.Input, tooltip: str) -> io.MultiType.Input:
+    """A socket that takes local media, which the node uploads, or Library assets by ID."""
+    return io.MultiType.Input(widget, types=[Asset], tooltip=tooltip)
+
+
+class ZeroGenImage(io.ComfyNode):
+    @classmethod
+    def define_schema(cls) -> io.Schema:
+        return io.Schema(
+            node_id="ZeroGenImage",
+            display_name="ZeroGen Image",
+            category="ZeroGen",
+            description=(
+                "Runs a ZeroGen image model. Its outputs land in your ZeroGen Library and come "
+                "back here as images."
+            ),
+            inputs=[
+                io.String.Input(
+                    "model_id",
+                    default="",
+                    tooltip="A ZeroGen image model ID; Pick model… lists your catalog.",
+                    extra_dict={PICKER: "image"},
+                ),
+                io.String.Input("prompt", multiline=True, default=""),
+                _role(
+                    io.Image.Input("source", optional=True),
+                    "The image to edit, for models that edit.",
+                ),
+                _role(
+                    io.Image.Input("reference", optional=True),
+                    "Reference images: each frame of a batch, or each asset, is one reference.",
+                ),
+                _role(
+                    io.Mask.Input("mask", optional=True),
+                    "Where to edit, white where selected, for models that take a mask.",
+                ),
+                io.String.Input(
+                    "aspect_ratio",
+                    default="auto",
+                    tooltip="Such as 16:9; auto leaves it to the model.",
+                ),
+                io.String.Input(
+                    "resolution", default="auto", tooltip="Such as 2K; auto leaves it to the model."
+                ),
+                io.Int.Input("count", default=1, min=1, max=MAX_COUNT, tooltip="Images to make."),
+                io.Int.Input(
+                    "variation",
+                    default=0,
+                    min=0,
+                    max=MAX_VARIATION,
+                    control_after_generate=io.ControlAfterGenerate.increment,
+                    tooltip=(
+                        "A new number makes a new take; the same number reuses the take it "
+                        "made. The seed, for models that take one."
+                    ),
+                ),
+                io.String.Input(
+                    "settings",
+                    multiline=True,
+                    default="",
+                    tooltip='Other request fields as JSON, such as {"parameters": {"steps": 4}}.',
+                ),
+                io.Float.Input(
+                    "max_cost_usd",
+                    default=0.0,
+                    min=0.0,
+                    max=MAX_CAP_USD,
+                    step=0.01,
+                    tooltip="Refuse runs quoted over this. 0 uses your ZeroGen setting.",
+                ),
+                io.String.Input(
+                    "project", default="", tooltip="A project ID; blank uses your ZeroGen setting."
+                ),
+                io.String.Input(
+                    "folder",
+                    default="",
+                    tooltip="A folder path in the project, such as SH010/stills, made if needed.",
+                ),
+            ],
+            outputs=[
+                io.Image.Output("images"),
+                Asset.Output("assets"),
+                io.String.Output("run_info"),
+            ],
+            hidden=[io.Hidden.unique_id],
+            is_output_node=True,
+        )
+
+    @classmethod
+    def validate_inputs(
+        cls,
+        model_id: str | None = None,
+        settings: str | None = None,
+        count: int | None = None,
+        max_cost_usd: float | None = None,
+    ) -> bool | str:
+        # A wired input's value isn't known yet; it's checked when the node runs.
+        values = RunValues(
+            model_id=model_id or "",
+            settings=settings or "",
+            count=1 if count is None else count,
+            max_cost_usd=max_cost_usd or 0.0,
+        )
+        return check_values(values, model=model_id is not None)
+
+    @classmethod
+    async def execute(
+        cls,
+        model_id: str,
+        prompt: str,
+        aspect_ratio: str,
+        resolution: str,
+        count: int,
+        variation: int,
+        settings: str,
+        max_cost_usd: float,
+        project: str,
+        folder: str,
+        source: Any = None,
+        reference: Any = None,
+        mask: Any = None,
+    ) -> io.NodeOutput:
+        values = RunValues(
+            model_id=model_id,
+            prompt=prompt,
+            inputs={"source": source, "reference": reference, "mask": mask},
+            aspect_ratio=aspect_ratio,
+            resolution=resolution,
+            count=count,
+            variation=variation,
+            settings=settings,
+            max_cost_usd=max_cost_usd,
+            project=project,
+            folder=folder,
+        )
+        check = check_values(values)
+        if check is not True:
+            raise ValueError(check)
+        async with host.node_session(cls.hidden.unique_id) as session:
+            try:
+                result = await run_image(session, values)
+            except Exception as error:
+                session.progress.say(f"ZeroGen: {error}")
+                raise
+            session.progress.say(f"ZeroGen: {result.info}")
+        images = torch.from_numpy(result.frames)
+        return io.NodeOutput(
+            images, result.assets, result.info, ui=ui.PreviewImage(images, cls=cls)
+        )
+
+
+NODES = [ZeroGenImage]

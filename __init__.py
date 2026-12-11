@@ -14,10 +14,12 @@ WEB_DIRECTORY = "./web"
 # it imports the pack.
 host.setup()
 
+from .zerogen_comfy_nodes import nodes  # noqa: E402  after setup, which the nodes rely on
+
 
 class ZeroGenExtension(ComfyExtension):
     async def get_node_list(self):
-        return []
+        return list(nodes.NODES)
 
 
 async def comfy_entrypoint() -> ComfyExtension:

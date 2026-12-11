@@ -1,7 +1,7 @@
 """The pack's ties to ComfyUI: its folders, the user who queued a prompt, and the pack's routes.
 
-The only module that imports ComfyUI. It relies on ComfyUI internals that the pack's CI checks on
-the oldest and newest ComfyUI it supports:
+With `nodes.py`, the only module that imports ComfyUI. It relies on ComfyUI internals that the
+pack's CI checks on the oldest and newest ComfyUI it supports:
 
 - `folder_paths.get_system_user_directory`, a folder ComfyUI never serves over HTTP;
 - `PromptServer.instance`: its routes, its aiohttp app's middlewares, its on-prompt handlers,
@@ -38,6 +38,7 @@ from .engine import NodeSession, Progress, Watcher
 from .exposure import request_warnings, server_warnings
 from .journal import Journal
 from .models import ModelCatalog
+from .quotes import QuoteBook
 from .routes import RouteContext, add_routes
 from .settings import SettingsStore
 
@@ -62,7 +63,8 @@ class Pack:
         self.account = Account(backend, self.credentials, self.clients)
         self.settings = SettingsStore(self.credentials)
         self.models = ModelCatalog(self.clients)
-        self.account.on_change.append(self.models.forget)
+        self.quotes = QuoteBook(self.clients)
+        self.account.on_change += [self.models.forget, self.quotes.forget]
 
 
 _PACK: Pack | None = None
@@ -90,6 +92,7 @@ def setup() -> Pack:
         account=_PACK.account,
         settings=_PACK.settings,
         models=_PACK.models,
+        quotes=_PACK.quotes,
         request_user=request_user,
         warnings=lambda request: started + request_warnings(request.host, request.remote),
     )

@@ -48,11 +48,12 @@ def test_the_entrypoint_is_v3_only() -> None:
     assert "NODE_CLASS_MAPPINGS" not in source.replace("no `NODE_CLASS_MAPPINGS`", "")
 
 
-def test_only_host_imports_comfyui() -> None:
+def test_only_host_and_nodes_import_comfyui() -> None:
+    # Everything else runs in the unit tests, without ComfyUI.
     comfy_modules = re.compile(
         r"^\s*(from|import)\s+(comfy|comfy_api|comfy_execution|folder_paths|server|nodes)\b",
         re.MULTILINE,
     )
     package = ROOT / "zerogen_comfy_nodes"
     importers = {p.name for p in package.glob("*.py") if comfy_modules.search(p.read_text("utf-8"))}
-    assert importers == {"host.py"}
+    assert importers == {"host.py", "nodes.py"}

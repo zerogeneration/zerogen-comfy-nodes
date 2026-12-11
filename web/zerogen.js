@@ -404,6 +404,94 @@ function valuesInOrder(node, values) {
   return values.filter((_, i) => widgets[i]?.serialize !== false);
 }
 
+// The quote line on run nodes (design section 6): what the node's values would cost, asked
+// 1.5 s after the last change. The server caches quotes by the request's hash. A run node is one
+// with a model picker and a cost cap.
+const QUOTE_VALUES = ["model_id", "prompt", "aspect_ratio", "resolution", "count", "settings", "max_cost_usd"];
+const QUOTE_ROLES = ["source", "reference", "mask", "start_frame", "end_frame"];
+const QUOTE_DELAY_MS = 1500;
+const quoted = new Set();
+
+function addQuoteLine(nodeType, nodeData) {
+  const inputs = { ...nodeData.input?.required, ...nodeData.input?.optional };
+  const capability = inputs.model_id?.[1]?.[PICKER];
+  if (!capability || !inputs.max_cost_usd) return;
+  const created = nodeType.prototype.onNodeCreated;
+  const removed = nodeType.prototype.onRemoved;
+  nodeType.prototype.onNodeCreated = function () {
+    const result = created?.apply(this, arguments);
+    const state = { capability, text: "Quote: pick a model", over: false, key: null, timer: null, asked: 0 };
+    this.zerogenQuote = state;
+    const line = this.addCustomWidget({
+      name: "zerogen_quote",
+      type: "zerogen_quote",
+      value: "",
+      options: { serialize: false },
+      serialize: false,
+      computeSize: (width) => [width, 22],
+      draw(ctx, node, width, y) {
+        ctx.save();
+        ctx.font = "12px Inter, system-ui, sans-serif";
+        ctx.fillStyle = state.over ? "#ff7b72" : (globalThis.LiteGraph?.WIDGET_SECONDARY_TEXT_COLOR ?? "#9a9aa2");
+        ctx.fillText(state.text, 15, y + 15, width - 30);
+        ctx.restore();
+      },
+    });
+    line.serialize = false;
+    quoted.add(this);
+    return result;
+  };
+  nodeType.prototype.onRemoved = function () {
+    quoted.delete(this);
+    clearTimeout(this.zerogenQuote?.timer);
+    return removed?.apply(this, arguments);
+  };
+}
+
+function quoteValues(node) {
+  const values = {};
+  for (const name of QUOTE_VALUES) {
+    const widget = node.widgets?.find((w) => w.name === name);
+    const wired = node.inputs?.some((input) => input.name === name && input.link != null);
+    if (!widget || wired) return null; // a wired value is known only when the node runs
+    values[name] = widget.value;
+  }
+  values.connected = QUOTE_ROLES.some((role) => node.inputs?.some((input) => input.name === role && input.link != null));
+  return values;
+}
+
+function refreshQuotes() {
+  for (const node of quoted) {
+    const state = node.zerogenQuote;
+    const values = quoteValues(node);
+    const key = JSON.stringify(values);
+    if (key === state.key) continue;
+    state.key = key;
+    clearTimeout(state.timer);
+    if (values === null) { show(node, "Quote: priced when run, as a value is wired", false); continue; }
+    if (!String(values.model_id).trim()) { show(node, "Quote: pick a model", false); continue; }
+    state.timer = setTimeout(() => askQuote(node, values, key), QUOTE_DELAY_MS);
+  }
+}
+
+async function askQuote(node, values, key) {
+  const state = node.zerogenQuote;
+  try {
+    const answer = await call("/zerogen/quote", { capability: state.capability, ...values });
+    if (state.key === key) show(node, answer.text, answer.over_cap);
+  } catch (e) {
+    if (state.key !== key) return;
+    show(node, e.code === "not_signed_in" ? "Quote: sign in to ZeroGen" : `Quote: ${e.message}`, false);
+  }
+}
+
+function show(node, text, over) {
+  Object.assign(node.zerogenQuote, { text, over });
+  node.setDirtyCanvas?.(true, true);
+}
+
+setInterval(refreshQuotes, 500);
+
 app.registerExtension({
   name: "zerogen.comfy-nodes",
   settings: [
@@ -422,5 +510,6 @@ app.registerExtension({
   async beforeRegisterNodeDef(nodeType, nodeData) {
     if (nodeData.category?.startsWith("ZeroGen")) keepWidgetValuesInOrder(nodeType);
     addModelPickers(nodeType, nodeData);
+    addQuoteLine(nodeType, nodeData);
   },
 });

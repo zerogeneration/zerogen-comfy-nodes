@@ -306,3 +306,61 @@ def test_local_frames_upload_once(comfy: Comfy) -> None:
     assert len(assets) == 2 and assets[0] == assets[1]  # two identical frames, one asset
     again = _run(comfy, hana, graph(1))["outputs"]["2"]["zerogen_assets"]
     assert again == assets
+
+
+def test_the_image_node_is_defined_with_its_sockets(comfy: Comfy) -> None:
+    with comfy.http() as http:
+        node = http.get("/object_info/ZeroGenImage").json()["ZeroGenImage"]
+    assert node["category"] == "ZeroGen" and node["output_node"] is True
+    assert node["output"] == ["IMAGE", "ZEROGEN_ASSET", "STRING"]
+    optional = node["input"]["optional"]
+    assert optional["source"][0] == "IMAGE,ZEROGEN_ASSET"
+    assert optional["mask"][0] == "MASK,ZEROGEN_ASSET"
+    required = node["input"]["required"]
+    assert required["model_id"][1]["zerogen_model_picker"] == "image"
+    assert required["variation"][1]["control_after_generate"] == "increment"
+    assert "auth_token_comfy_org" not in str(node["input"])  # never given Comfy credentials
+
+
+def _image(model: str, prompt: str, **extra: Any) -> dict[str, Any]:
+    inputs = {
+        "model_id": model,
+        "prompt": prompt,
+        "aspect_ratio": "auto",
+        "resolution": "auto",
+        "count": 1,
+        "variation": 0,
+        "settings": "",
+        "max_cost_usd": 0.0,
+        "project": "",
+        "folder": "",
+    }
+    return {"class_type": "ZeroGenImage", "inputs": {**inputs, **extra}}
+
+
+def test_an_image_run_and_an_edit_of_it(comfy: Comfy) -> None:
+    iris = _new_user(comfy, "iris")
+    with comfy.http(iris) as http:
+        http.post("/zerogen/key", json={"api_key": TEST_KEY}).raise_for_status()
+    size = {"width": 16, "height": 16, "batch_size": 1, "color": 0x808080}
+    graph = {
+        "1": _image("stub/still-1/generate", "a lighthouse", aspect_ratio="16:9", count=2),
+        "2": {"class_type": "EmptyImage", "inputs": size},
+        "3": _image("stub/still-1/edit", "at night", source=["2", 0], reference=["1", 1]),
+    }
+    done = _run(comfy, iris, graph)
+    assert done["status"]["status_str"] == "success", done["status"]
+    first, edit = done["outputs"]["1"], done["outputs"]["3"]
+    assert len(first["images"]) == 2 and first["images"][0]["type"] == "temp"
+    assert len(edit["images"]) == 1
+    refused = _run(comfy, iris, {"1": _image("stub/still-1/edit", "no source")})
+    assert refused["status"]["status_str"] == "error"
+    assert "stub/still-1/edit needs inputs" in str(refused["status"]["messages"])
+
+
+def test_a_malformed_image_request_is_refused_before_queuing(comfy: Comfy) -> None:
+    with comfy.http() as http:
+        bad = http.post(
+            "/prompt", json={"prompt": {"1": _image("stub/still-1/generate", "a", settings="{")}}
+        )
+    assert bad.status_code == 400 and "settings" in bad.text

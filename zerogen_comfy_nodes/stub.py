@@ -23,8 +23,10 @@ import hashlib
 import json
 import re
 import secrets
+import struct
 import threading
 import time
+import zlib
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -139,8 +141,8 @@ class StubApi:
         with self._lock:
             self.calls.append((request.method, request.url.path))
             route = _ROUTES.get((request.method, request.url.host, request.url.path))
-            if route is None and request.url.host == STORAGE and request.method == "PUT":
-                route = _put_bytes
+            if route is None and request.url.host == STORAGE:
+                route = {"PUT": _put_bytes, "GET": _get_download}.get(request.method)
             if route is None and request.url.host == API.host:
                 for (method, pattern), handler in _PATTERNS.items():
                     if method == request.method and pattern.fullmatch(request.url.path):
@@ -316,6 +318,61 @@ def _me(stub: StubApi, request: httpx.Request) -> httpx.Response:
     )
 
 
+_RATIOS = ["1:1", "16:9", "9:16", "4:3", "3:4"]
+
+
+def _schema(model: dict[str, Any]) -> dict[str, Any]:
+    """A small request schema in the API's shape: the fields and roles each stub model takes."""
+    capability, operation = model["capability"], model["operation"]
+    output: dict[str, Any] = {"aspectRatio": {"enum": _RATIOS}}
+    if capability == "image":
+        output |= {"count": {"type": "integer", "minimum": 1, "maximum": 4}}
+        output |= {"resolution": {"enum": ["1K", "2K"]}}
+    elif capability == "video":
+        output |= {"durationSeconds": {"type": "number", "minimum": 1, "maximum": 10}}
+    roles = {
+        "edit": {
+            "source": {"minItems": 1, "maxItems": 1},
+            "reference": {"maxItems": 3},
+            "mask": {"maxItems": 1},
+        },
+        "image-to-video": {"start-frame": {"minItems": 1, "maxItems": 1}},
+    }.get(operation, {})
+    properties: dict[str, Any] = {
+        "model": {"const": model["id"]},
+        "prompt": {"type": "string", "minLength": 1},
+        "output": {"type": "object", "properties": output, "additionalProperties": False},
+        "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
+    }
+    if roles:
+        properties["inputs"] = {"type": "array", "x-roles": roles}
+    if model["id"].startswith("stub/still-1/"):
+        properties["seed"] = {"type": "integer", "minimum": 0, "maximum": 2_147_483_647}
+    required = ["model", "prompt"] + (
+        ["inputs"] if any(r.get("minItems") for r in roles.values()) else []
+    )
+    return {"type": "object", "properties": properties, "required": required}
+
+
+def _model_detail(stub: StubApi, request: httpx.Request) -> httpx.Response:
+    who = stub._who(request)
+    if isinstance(who, httpx.Response):
+        return who
+    _, organization = who
+    model_id = request.url.path.removeprefix("/v1/models/")
+    model = _available(model_id, organization)
+    if model is None:
+        return _error(404, "not_found", "No such model in this organization's catalog.")
+    return _json({**model, "requestSchema": _schema(model)})
+
+
+def _available(model_id: Any, organization: str) -> dict[str, Any] | None:
+    model = next((m for m in CATALOG if m["id"] == model_id), None)
+    if model is None or (organization != "org_stub" and model["id"] == "stub/still-1/edit"):
+        return None
+    return model
+
+
 def _models(stub: StubApi, request: httpx.Request) -> httpx.Response:
     caller = stub._caller(request)
     if isinstance(caller, httpx.Response):
@@ -369,6 +426,14 @@ class _Run:
     outcomes: list[str]
     cancelled: float | None = None
     kept: int = 0
+    aspect_ratio: str | None = None
+
+    def size(self) -> tuple[int, int]:
+        """Placeholder outputs are 64 pixels on the long side, in the requested aspect ratio."""
+        across, down = (int(n) for n in (self.aspect_ratio or "1:1").split(":"))
+        if across >= down:
+            return 64, max(1, round(64 * down / across))
+        return max(1, round(64 * across / down)), 64
 
     def ended(self, now: float) -> float | None:
         if self.cancelled is not None:
@@ -445,8 +510,8 @@ class _Run:
         return {
             "id": f"asset_{self.id[4:]}_{index}",
             "mimeType": "video/mp4" if video else "image/png",
-            "width": 64,
-            "height": 64,
+            "width": self.size()[0],
+            "height": self.size()[1],
             "durationMs": 1000 if video else None,
             "preview": None,
         }
@@ -466,29 +531,11 @@ def _create_run(stub: StubApi, request: httpx.Request) -> Reply:
         body = json.loads(request.content or b"{}")
     except ValueError:
         return _error(400, "invalid_json", "The body isn't JSON.")
-    model = next((m for m in CATALOG if m["id"] == body.get("model")), None)
-    if model is None or (organization["id"] != "org_stub" and model["id"] == "stub/still-1/edit"):
-        return _error(
-            400, "model_unavailable", "This organization can't run that model.", param="model"
-        )
+    admitted = _admit(stub, caller, organization["id"], body)
+    if isinstance(admitted, httpx.Response):
+        return admitted
+    model, price, count = admitted
     rehearsal = body.get("test") or {}
-    if rehearsal and caller["mode"] != "test":
-        return _error(400, "validation_failed", "Only test credentials rehearse.", param="test")
-    reject = rehearsal.get("reject")
-    if reject == "rate_limited":
-        return stub._rate_limited("request_limit")
-    if reject == "insufficient_balance":
-        return _error(402, "insufficient_balance", "The organization's balance is too low.")
-    if reject == "model_unavailable":
-        return _error(
-            400, "model_unavailable", "The stub rehearsed model_unavailable.", param="model"
-        )
-    output = body.get("output") or {}
-    count = int(output.get("count", 1))
-    if model["capability"] == "video":
-        price = _PRICES["video"] * int(output.get("durationSeconds", 5))
-    else:
-        price = _PRICES[model["capability"]] * count
     cap = body.get("maxCostMicroUsd")
     if cap is not None and price > cap:
         return _error(
@@ -522,10 +569,186 @@ def _create_run(stub: StubApi, request: httpx.Request) -> Reply:
         created=now,
         ends=now + seconds,
         outcomes=outcomes[:count],
+        aspect_ratio=(body.get("output") or {}).get("aspectRatio"),
     )
     if key:
         stub._idempotent[(organization["id"], key)] = run_id
     return stub._reply(run_id, request, created=True)
+
+
+def _admit(
+    stub: StubApi, caller: dict[str, Any], organization: str, body: dict[str, Any]
+) -> tuple[dict[str, Any], int, int] | httpx.Response:
+    """What create and quote both check: the model, the request against its schema, and the
+    rehearsal. Returns the model, the price and the output count."""
+    model = _available(body.get("model"), organization)
+    if model is None:
+        return _error(
+            400, "model_unavailable", "This organization can't run that model.", param="model"
+        )
+    rehearsal = body.get("test") or {}
+    if rehearsal and caller["mode"] != "test":
+        return _error(400, "validation_failed", "Only test credentials rehearse.", param="test")
+    reject = rehearsal.get("reject")
+    if reject == "rate_limited":
+        return stub._rate_limited("request_limit")
+    if reject == "insufficient_balance":
+        return _error(402, "insufficient_balance", "The organization's balance is too low.")
+    if reject == "model_unavailable":
+        return _error(
+            400, "model_unavailable", "The stub rehearsed model_unavailable.", param="model"
+        )
+    refused = _check_request(model, body)
+    if refused is not None:
+        return refused
+    output = body.get("output") or {}
+    count = int(output.get("count", 1))
+    if model["capability"] == "video":
+        price = _PRICES["video"] * int(output.get("durationSeconds", 5))
+    else:
+        price = _PRICES[model["capability"]] * count
+    return model, price, count
+
+
+def _check_request(model: dict[str, Any], body: dict[str, Any]) -> httpx.Response | None:
+    schema = _schema(model)
+    properties = schema["properties"]
+
+    def invalid(param: str, message: str) -> httpx.Response:
+        return _error(400, "validation_failed", message, param=param)
+
+    for name in body:
+        if name not in properties and name not in (
+            "test",
+            "maxCostMicroUsd",
+            "projectId",
+            "folderId",
+        ):
+            return invalid(name, f"{model['id']} doesn't take {name}.")
+    for name in schema["required"]:
+        if name not in body:
+            return invalid(name, f"{model['id']} needs {name}.")
+    output_schema = properties["output"]["properties"]
+    for name, value in (body.get("output") or {}).items():
+        field_schema = output_schema.get(name)
+        if field_schema is None:
+            return invalid(f"output.{name}", f"{model['id']} doesn't take output.{name}.")
+        if "enum" in field_schema and value not in field_schema["enum"]:
+            return invalid(f"output.{name}", f"output.{name} is one of {field_schema['enum']}.")
+        low, high = field_schema.get("minimum"), field_schema.get("maximum")
+        if low is not None and not (low <= value <= high):
+            return invalid(f"output.{name}", f"output.{name} is {low} to {high}.")
+    for name in body.get("parameters") or {}:
+        return invalid(f"parameters.{name}", f"{model['id']} doesn't take parameters.{name}.")
+    roles = properties.get("inputs", {}).get("x-roles", {})
+    given: dict[str, int] = {}
+    for index, item in enumerate(body.get("inputs") or []):
+        role = item.get("role")
+        if role not in roles:
+            return invalid(f"inputs[{index}].role", f"{model['id']} doesn't take a {role} input.")
+        if not str(item.get("assetId", "")).startswith("asset_"):
+            return invalid(f"inputs[{index}].assetId", "Inputs are Library assets.")
+        given[role] = given.get(role, 0) + 1
+    for role, limits in roles.items():
+        if given.get(role, 0) < limits.get("minItems", 0):
+            return invalid("inputs", f"{model['id']} needs a {role} input.")
+        if given.get(role, 0) > limits.get("maxItems", 99):
+            return invalid("inputs", f"{model['id']} takes at most {limits['maxItems']} {role}.")
+    return None
+
+
+def _quote_run(stub: StubApi, request: httpx.Request) -> httpx.Response:
+    who = stub._who(request)
+    if isinstance(who, httpx.Response):
+        return who
+    caller, organization = who
+    body = json.loads(request.content or b"{}")
+    admitted = _admit(stub, caller, organization, body)
+    if isinstance(admitted, httpx.Response):
+        return admitted
+    model, price, _ = admitted
+    inputs = [
+        {"role": i["role"], "assetId": i["assetId"], "timeSeconds": None}
+        for i in body.get("inputs") or []
+    ]
+    mode = "test" if caller["mode"] == "test" else "platform"
+    return _json(
+        {"model": model["id"], "inputs": inputs, "billing": {"mode": mode, "quotedMicroUsd": price}}
+    )
+
+
+def _asset_download(stub: StubApi, request: httpx.Request) -> httpx.Response:
+    who = stub._who(request)
+    if isinstance(who, httpx.Response):
+        return who
+    _, organization = who
+    asset_id = request.url.path.split("/")[3]
+    found = _asset_file(stub, organization, asset_id)
+    if found is None:
+        return _error(404, "not_found", "No such asset.")
+    project_id, filename, mime_type, data = found
+    return _json(
+        {
+            "assetId": asset_id,
+            "projectId": project_id,
+            "url": f"https://{STORAGE}/download/{asset_id}?signature=stub",
+            "expiresAt": _iso(time.time() + 300),
+            "filename": filename,
+            "mimeType": mime_type,
+            "sizeBytes": len(data),
+        }
+    )
+
+
+def _asset_file(
+    stub: StubApi, organization: str, asset_id: str
+) -> tuple[str, str, str, bytes] | None:
+    """An asset's project, filename, type and bytes: an upload's own, or a placeholder for a
+    run output, as test mode's placeholder media."""
+    uploaded = stub.assets.get(asset_id)
+    if uploaded is not None:
+        if uploaded.organization != organization:
+            return None
+        return uploaded.project_id, uploaded.filename, uploaded.mime_type, uploaded.data
+    match = re.fullmatch(r"asset_([0-9a-f]+)_(\d+)", asset_id)
+    run = stub.runs.get(f"run_{match.group(1)}") if match else None
+    if run is None or run.organization != organization or match is None:
+        return None
+    index = int(match.group(2))
+    if run.model["capability"] != "image":
+        return None  # video and speech placeholders come with their nodes
+    width, height = run.size()
+    shade = int(run.id[-2:], 16)
+    data = _png(width, height, (shade, (index * 80) % 256, 128))
+    return run.project_id, f"{run.id}-{index}.png", "image/png", data
+
+
+def _get_download(stub: StubApi, request: httpx.Request) -> httpx.Response:
+    asset_id = request.url.path.removeprefix("/download/")
+    if request.url.params.get("signature") != "stub" or request.headers.get("Authorization"):
+        return httpx.Response(403)
+    for organization in {o["id"] for o in stub.organizations}:
+        found = _asset_file(stub, organization, asset_id)
+        if found is not None:
+            return httpx.Response(200, content=found[3], headers={"Content-Type": found[2]})
+    return httpx.Response(404)
+
+
+def _png(width: int, height: int, rgb: tuple[int, int, int]) -> bytes:
+    """A solid-colour PNG, without an image library."""
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        body = kind + data
+        return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body))
+
+    row = b"\x00" + bytes(rgb) * width
+    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", header)
+        + chunk(b"IDAT", zlib.compress(row * height))
+        + chunk(b"IEND", b"")
+    )
 
 
 def _get_run(stub: StubApi, request: httpx.Request) -> Reply:
@@ -881,6 +1104,7 @@ _ROUTES: dict[tuple[str, str, str], Handler] = {
     ("GET", API.host, "/v1/projects"): _projects,
     ("POST", API.host, "/v1/folders"): _create_folder,
     ("POST", API.host, "/v1/uploads"): _create_upload,
+    ("POST", API.host, "/v1/runs/quote"): _quote_run,
     ("GET", API.host, "/.well-known/oauth-protected-resource/v1"): _protected_resource,
     ("GET", "auth.zerogen.invalid", "/.well-known/oauth-authorization-server"): (
         _authorization_server
@@ -895,6 +1119,8 @@ _PATTERNS: dict[tuple[str, re.Pattern[str]], Handler] = {
     ("GET", re.compile(r"/v1/runs/run_[0-9a-f]+")): _get_run,
     ("POST", re.compile(r"/v1/runs/run_[0-9a-f]+/cancel")): _cancel_run,
     ("POST", re.compile(r"/v1/uploads/upl_[0-9a-f]+/complete")): _complete_upload,
+    ("GET", re.compile(r"/v1/models/[a-z0-9][a-z0-9._/-]*")): _model_detail,
+    ("GET", re.compile(r"/v1/assets/asset_[0-9a-f_]+/download")): _asset_download,
 }
 
 
