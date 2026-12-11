@@ -1,9 +1,10 @@
 """Local media into the Library, so a run can use it as an input. Every upload goes through here.
 
-A run node's socket takes local media (`IMAGE` now; `VIDEO` and `AUDIO` with their nodes) and
-uploads it before building the run's body (design section 5). The SDK's `uploads.upload` sends
-the SHA-256 first, so an identical file the project already has is reused without sending its
-bytes again; encoding is deterministic so a re-run of the same frame hits that.
+A run node's socket takes local media (`IMAGE` and `MASK` as PNGs, `VIDEO` as MP4, `AUDIO` as
+WAV) and uploads it before building the run's body (design section 5). The SDK's
+`uploads.upload` sends the SHA-256 first, so an identical file the project already has is reused
+without sending its bytes again; encoding is deterministic so a re-run of the same frame hits
+that.
 
 Where inputs go is decided here and nowhere else (`Destinations` resolves the IDs): the run's
 project (the organization's default when the node names none), filed into the user's inputs
@@ -82,6 +83,51 @@ def png_masks(masks: Any) -> list[Media]:
     return png_frames(batch[..., None])
 
 
+VIDEO_FORMAT = "mp4"
+"""ComfyUI's `VideoContainer.MP4`, as the string its `save_to` takes on every supported version."""
+
+
+def mp4_video(video: Any) -> Media:
+    """A ComfyUI `VIDEO` (a `VideoInput`) as an MP4. An MP4 file is copied stream by stream,
+    which keeps its exact bytes from one run to the next; anything else, such as a trimmed or
+    generated video, is encoded by ComfyUI."""
+    out = io.BytesIO()
+    video.save_to(out, format=VIDEO_FORMAT)
+    data = out.getvalue()
+    if not data:
+        raise ValueError("The VIDEO input encoded to an empty file.")
+    name = f"comfyui-input-{hashlib.sha256(data).hexdigest()[:12]}.mp4"
+    return Media(data, name, "video/mp4")
+
+
+def wav_clips(audio: Any) -> list[Media]:
+    """Each clip of a ComfyUI `AUDIO` (`{"waveform": [B, C, T] floats from -1 to 1,
+    "sample_rate": int}`) as a 16-bit PCM WAV."""
+    import wave
+
+    import numpy as np
+
+    waveform, rate = audio["waveform"], int(audio["sample_rate"])
+    batch = waveform.detach().cpu().numpy() if hasattr(waveform, "detach") else np.asarray(waveform)
+    if batch.ndim == 2:
+        batch = batch[None]
+    if batch.ndim != 3 or 0 in batch.shape:
+        raise ValueError(f"An AUDIO waveform is shaped [B, C, T]; got {batch.shape}.")
+    clips = []
+    for clip in batch:
+        samples = (np.clip(clip, -1.0, 1.0) * 32767.0).round().astype("<i2")
+        out = io.BytesIO()
+        with wave.open(out, "wb") as file:
+            file.setnchannels(clip.shape[0])
+            file.setsampwidth(2)
+            file.setframerate(rate)
+            file.writeframes(samples.T.tobytes())  # interleaved by sample
+        data = out.getvalue()
+        name = f"comfyui-input-{hashlib.sha256(data).hexdigest()[:12]}.wav"
+        clips.append(Media(data, name, "audio/wav"))
+    return clips
+
+
 class Uploads:
     """Uploads for one node's run, into one project."""
 
@@ -127,6 +173,15 @@ class Uploads:
     async def masks(self, masks: Any) -> list[str]:
         """Each mask of a `MASK` batch, uploaded in order; one asset ID per mask."""
         return [await self.media(frame) for frame in await self._encode(png_masks, masks)]
+
+    async def video(self, video: Any) -> str:
+        """A `VIDEO`, uploaded as one MP4."""
+        (mp4,) = await self._encode(lambda value: [mp4_video(value)], video)
+        return await self.media(mp4)
+
+    async def audio(self, audio: Any) -> list[str]:
+        """Each clip of an `AUDIO` batch, uploaded in order; one asset ID per clip."""
+        return [await self.media(clip) for clip in await self._encode(wav_clips, audio)]
 
     async def _encode(self, encode: Callable[[Any], list[Media]], value: Any) -> list[Media]:
         """Encodes off the event loop, watched, so Cancel needn't wait for a long batch."""

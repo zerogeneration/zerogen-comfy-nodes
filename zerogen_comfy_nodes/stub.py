@@ -12,13 +12,16 @@ Credentials it accepts:
 - Sign in with ZeroGen with its own app IDs (`apps.APPS[apps.STUB]`). A device code is approved
   on the first poll unless `auto_approve` is off; tests then call `approve` or `deny`.
 
-Runs end `run_seconds` after they start, or the request's `test.delaySeconds`, and make no
-media. `Prefer: wait` holds a response without blocking, so only async clients may read runs.
+Runs end `run_seconds` after they start, or the request's `test.delaySeconds`. Their outputs
+download as placeholders: a solid PNG in the requested aspect ratio for an image model, and a
+one-second MP4 (`VIDEO`) for a video model. `Prefer: wait` holds a response without blocking,
+so only async clients may read runs.
 """
 
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import json
 import re
@@ -42,6 +45,38 @@ STORAGE = "storage.zerogen.invalid"
 AUTH = "https://auth.zerogen.invalid"
 _KEY = re.compile(r"zg_(test|live)_[A-Za-z0-9_]{8,}")
 _CREATED_AT = "2026-12-01T00:00:00.000Z"
+
+VIDEO = base64.b64decode(
+    "AAAAIGZ0eXBpc29tAAACAGlzb21pc28yYXZjMW1wNDEAAAAIZnJlZQAAAyBtZGF0AAACRQYF//9B3EXpvebZSLeW"
+    "LNgg2SPu73gyNjQgLSBjb3JlIDE2NSAtIEguMjY0L01QRUctNCBBVkMgY29kZWMgLSBDb3B5bGVmdCAyMDAzLTIw"
+    "MjUgLSBodHRwOi8vd3d3LnZpZGVvbGFuLm9yZy94MjY0Lmh0bWwgLSBvcHRpb25zOiBjYWJhYz0wIHJlZj0xIGRl"
+    "YmxvY2s9MDowOjAgYW5hbHlzZT0wOjAgbWU9ZGlhIHN1Ym1lPTAgcHN5PTEgcHN5X3JkPTEuMDA6MC4wMCBtaXhl"
+    "ZF9yZWY9MCBtZV9yYW5nZT0xNiBjaHJvbWFfbWU9MSB0cmVsbGlzPTAgOHg4ZGN0PTAgY3FtPTAgZGVhZHpvbmU9"
+    "MjEsMTEgZmFzdF9wc2tpcD0xIGNocm9tYV9xcF9vZmZzZXQ9MCB0aHJlYWRzPTEgbG9va2FoZWFkX3RocmVhZHM9"
+    "MSBzbGljZWRfdGhyZWFkcz0wIG5yPTAgZGVjaW1hdGU9MSBpbnRlcmxhY2VkPTAgYmx1cmF5X2NvbXBhdD0wIGNv"
+    "bnN0cmFpbmVkX2ludHJhPTAgYmZyYW1lcz0wIHdlaWdodHA9MCBrZXlpbnQ9MjUwIGtleWludF9taW49OCBzY2Vu"
+    "ZWN1dD0wIGludHJhX3JlZnJlc2g9MCByYz1jcmYgbWJ0cmVlPTAgY3JmPTQwLjAgcWNvbXA9MC42MCBxcG1pbj0w"
+    "IHFwbWF4PTY5IHFwc3RlcD00IGlwX3JhdGlvPTEuNDAgYXE9MACAAAAAEWWIhDoRigACA/HAALR8nXXgAAAAFEGa"
+    "IDK8KVVVVVVVVVVVRw4nz+fwAAAAFkGaQDK8KVVVVVVVVVVVHY4HE6z6z+AAAAAWQZpgMrwpVVVVVVVVVVXjhxOL"
+    "z4vP4AAAABhBmoAyvClVVVVVVVVVVR2OHE4pxeKbZ1wAAAAXQZqgMrgIAKVVVVVVVVVVV44cTrPrP4AAAAAYQZrA"
+    "MrgIAKVVVVVVVVVVVHY4cTi8+Lz+AAAAF0Ga4DK4CAClVVVVVVVVVVeOBxOs+s/gAAADMW1vb3YAAABsbXZoZAAA"
+    "AAAAAAAAAAAAAAAAA+gAAAPoAAEAAAEAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAA"
+    "QAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIAAAJcdHJhawAAAFx0a2hkAAAAAwAAAAAAAAAAAAAAAQAA"
+    "AAAAAAPoAAAAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAQAAAAAAgAAAAEgAA"
+    "AAAAJGVkdHMAAAAcZWxzdAAAAAAAAAABAAAD6AAAAAAAAQAAAAAB1G1kaWEAAAAgbWRoZAAAAAAAAAAAAAAAAAAA"
+    "QAAAAEAAVcQAAAAAAC1oZGxyAAAAAAAAAAB2aWRlAAAAAAAAAAAAAAAAVmlkZW9IYW5kbGVyAAAAAX9taW5mAAAA"
+    "FHZtaGQAAAABAAAAAAAAAAAAAAAkZGluZgAAABxkcmVmAAAAAAAAAAEAAAAMdXJsIAAAAAEAAAE/c3RibAAAAKdz"
+    "dHNkAAAAAAAAAAEAAACXYXZjMQAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAgABIASAAAAEgAAAAAAAAAAQAAAAAA"
+    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABj//wAAAC1hdmNDAULACv/hABVnQsAK2iX4iEAAAAMAQAAABAPE"
+    "iagBAAVozgOcgAAAABRidHJ0AAAAAAAAGMAAAAAAAAAAGHN0dHMAAAAAAAAAAQAAAAgAAAgAAAAAFHN0c3MAAAAA"
+    "AAAAAQAAAAEAAAAcc3RzYwAAAAAAAAABAAAAAQAAAAgAAAABAAAANHN0c3oAAAAAAAAAAAAAAAgAAAJeAAAAGAAA"
+    "ABoAAAAaAAAAHAAAABsAAAAcAAAAGwAAABRzdGNvAAAAAAAAAAEAAAAwAAAAYXVkdGEAAABZbWV0YQAAAAAAAAAh"
+    "aGRscgAAAAAAAAAAbWRpcmFwcGwAAAAAAAAAAAAAAAAsaWxzdAAAACSpdG9vAAAAHGRhdGEAAAABAAAAAExhdmY2"
+    "My4xLjEwMg=="
+)
+"""A video model's placeholder output: one second of H.264 in MP4, 32 by 18 pixels at 8 frames a
+second, whatever the request asked for. Made once with PyAV, so the stub needs no encoder."""
+VIDEO_SIZE = (32, 18)
 
 
 def _model(model_id: str, name: str, capability: str, **extra: Any) -> dict[str, Any]:
@@ -340,13 +375,18 @@ def _schema(model: dict[str, Any]) -> dict[str, Any]:
         output |= {"resolution": {"enum": ["1K", "2K"]}}
     elif capability == "video":
         output |= {"durationSeconds": {"type": "number", "minimum": 1, "maximum": 10}}
+        output |= {"resolution": {"enum": ["720p", "1080p"]}}
     roles = {
         "edit": {
             "source": {"minItems": 1, "maxItems": 1},
             "reference": {"maxItems": 3},
             "mask": {"maxItems": 1},
         },
-        "image-to-video": {"start-frame": {"minItems": 1, "maxItems": 1}},
+        "text-to-video": {"reference": {"maxItems": 3}},
+        "image-to-video": {
+            "start-frame": {"minItems": 1, "maxItems": 1},
+            "end-frame": {"maxItems": 1},
+        },
     }.get(operation, {})
     properties: dict[str, Any] = {
         "model": {"const": model["id"]},
@@ -439,7 +479,10 @@ class _Run:
     aspect_ratio: str | None = None
 
     def size(self) -> tuple[int, int]:
-        """Placeholder outputs are 64 pixels on the long side, in the requested aspect ratio."""
+        """Placeholder images are 64 pixels on the long side, in the requested aspect ratio;
+        placeholder videos are `VIDEO_SIZE`."""
+        if self.model["capability"] == "video":
+            return VIDEO_SIZE
         across, down = (int(n) for n in (self.aspect_ratio or "1:1").split(":"))
         if across >= down:
             return 64, max(1, round(64 * down / across))
@@ -725,8 +768,10 @@ def _asset_file(
     if run is None or run.organization != organization or match is None:
         return None
     index = int(match.group(2))
+    if run.model["capability"] == "video":
+        return run.project_id, f"{run.id}-{index}.mp4", "video/mp4", VIDEO
     if run.model["capability"] != "image":
-        return None  # video and speech placeholders come with their nodes
+        return None  # speech placeholders come with its node
     width, height = run.size()
     shade = int(run.id[-2:], 16)
     data = _png(width, height, (shade, (index * 80) % 256, 128))
