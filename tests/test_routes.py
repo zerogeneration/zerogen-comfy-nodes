@@ -210,6 +210,22 @@ def test_the_quote_line(account: Account, stub: StubApi) -> None:
     serve(account, scenario)
 
 
+def test_a_video_quote_prices_the_duration_against_the_video_cap(account: Account) -> None:
+    async def scenario(client: TestClient) -> None:
+        await client.post("/zerogen/key", json={"api_key": LIVE_KEY})
+        video = {"capability": "video", "model_id": "stub/motion-1/text-to-video", "prompt": "a"}
+        quoted = await body(await client.post("/zerogen/quote", json=video))
+        assert quoted["text"] == "Quote $0.50" and quoted["cap_micro_usd"] == 10_000_000
+        longer = await body(
+            await client.post("/zerogen/quote", json={**video, "duration_seconds": 8})
+        )
+        assert longer["text"] == "Quote $0.80"
+        bad = await client.post("/zerogen/quote", json={**video, "duration_seconds": 500})
+        assert bad.status == 400 and "duration_seconds" in (await body(bad))["error"]["message"]
+
+    serve(account, scenario)
+
+
 def test_a_test_credential_quotes_nothing_charged(account: Account) -> None:
     async def scenario(client: TestClient) -> None:
         await client.post("/zerogen/key", json={"api_key": TEST_KEY})

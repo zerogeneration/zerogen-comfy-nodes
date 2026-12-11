@@ -602,7 +602,7 @@ setInterval(refreshLabels, 1000);
 // node's progress text, which the classic canvas doesn't draw), until a value changes. The server caches quotes by the request's hash, and turns
 // the line red over the user's cap for the node's capability. A run node is one with a model picker and a settings value; a value it doesn't have
 // is left out.
-const QUOTE_VALUES = ["model_id", "prompt", "aspect_ratio", "resolution", "count", "settings"];
+const QUOTE_VALUES = ["model_id", "prompt", "aspect_ratio", "resolution", "count", "duration_seconds", "settings"];
 const QUOTE_ROLES = ["source", "reference", "mask", "start_frame", "end_frame"];
 const QUOTE_DELAY_MS = 1500;
 const quoted = new Set();

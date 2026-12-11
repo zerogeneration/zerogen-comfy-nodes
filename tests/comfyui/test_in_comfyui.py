@@ -390,3 +390,77 @@ def test_a_malformed_image_request_is_refused_before_queuing(comfy: Comfy) -> No
             "/prompt", json={"prompt": {"1": _image("stub/still-1/generate", "a", settings="{")}}
         )
     assert bad.status_code == 400 and "settings" in bad.text
+
+
+def test_the_video_node_is_defined_with_its_sockets(comfy: Comfy) -> None:
+    with comfy.http() as http:
+        node = http.get("/object_info/ZeroGenVideo").json()["ZeroGenVideo"]
+    assert node["category"] == "ZeroGen" and node["output_node"] is True
+    assert node["output"] == ["VIDEO", "ZEROGEN_ASSET", "STRING"]
+    assert node["output_is_list"] == [True, False, False]
+    optional = node["input"]["optional"]
+    assert optional["start_frame"][0] == "IMAGE,ZEROGEN_ASSET"
+    assert optional["end_frame"][0] == "IMAGE,ZEROGEN_ASSET"
+    assert optional["reference"][0] == "IMAGE,VIDEO,AUDIO,ZEROGEN_ASSET"
+    required = node["input"]["required"]
+    assert required["model_id"][1]["zerogen_model_picker"] == "video"
+    assert required["take"][1]["control_after_generate"] == "increment"
+    assert "max_cost_usd" not in required  # the cap is the video setting
+    assert required["project"][1]["zerogen_project_picker"]
+    assert required["folder"][1]["zerogen_folder_picker"] == "project"
+    assert "auth_token_comfy_org" not in str(node["input"])
+
+
+def _defaults(comfy: Comfy, class_type: str, **inputs: Any) -> dict[str, Any]:
+    """A node with `inputs`, and every other required input at its default, so a graph works
+    on ComfyUI versions whose nodes gained inputs."""
+    with comfy.http() as http:
+        required = http.get(f"/object_info/{class_type}").json()[class_type]["input"]["required"]
+    values = dict(inputs)
+    for name, spec in required.items():
+        if name not in values:
+            options = spec[1] if len(spec) > 1 else {}
+            values[name] = options.get("default", spec[0][0] if isinstance(spec[0], list) else None)
+    return {"class_type": class_type, "inputs": values}
+
+
+def _video(model: str, prompt: str, **extra: Any) -> dict[str, Any]:
+    inputs = {
+        "model_id": model,
+        "prompt": prompt,
+        "aspect_ratio": "auto",
+        "resolution": "auto",
+        "duration_seconds": 0.0,
+        "take": 0,
+        "settings": "",
+        "project": "",
+        "folder": "",
+    }
+    return {"class_type": "ZeroGenVideo", "inputs": {**inputs, **extra}}
+
+
+def test_a_video_run_decodes_and_a_local_video_feeds_one(comfy: Comfy) -> None:
+    jade = _new_user(comfy, "jade")
+    with comfy.http(jade) as http:
+        http.post("/zerogen/key", json={"api_key": TEST_KEY}).raise_for_status()
+    frames = {"width": 16, "height": 16, "batch_size": 4, "color": 0x336699}
+    still = {"width": 16, "height": 16, "batch_size": 1, "color": 0x996633}
+    graph = {
+        "1": {"class_type": "EmptyImage", "inputs": frames},
+        "2": _defaults(comfy, "CreateVideo", images=["1", 0], fps=8.0),
+        "3": _video("stub/motion-1/text-to-video", "like this", reference=["2", 0]),
+        "4": {"class_type": "EmptyImage", "inputs": still},
+        "5": _video("stub/motion-1/image-to-video", "it moves", start_frame=["4", 0]),
+        "6": {"class_type": "GetVideoComponents", "inputs": {"video": ["3", 0]}},
+        "7": {"class_type": "PreviewImage", "inputs": {"images": ["6", 0]}},
+    }
+    done = _run(comfy, jade, graph)
+    assert done["status"]["status_str"] == "success", done["status"]
+    for node in ("3", "5"):
+        (preview,) = done["outputs"][node]["images"]
+        assert preview["type"] == "temp" and preview["subfolder"] == "zerogen"
+        assert preview["filename"].endswith(".mp4")
+    assert len(done["outputs"]["7"]["images"]) == 8  # the stub's one second at 8 frames a second
+    refused = _run(comfy, jade, {"1": _video("stub/motion-1/image-to-video", "no frame")})
+    assert refused["status"]["status_str"] == "error"
+    assert "needs inputs" in str(refused["status"]["messages"])

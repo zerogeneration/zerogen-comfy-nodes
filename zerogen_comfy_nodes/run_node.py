@@ -8,8 +8,13 @@ body, then let the engine check the journal and run it, then fetch the outputs.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Sequence
+import mimetypes
+import os
+import re
+import secrets
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from zerogen import ZeroGenError
@@ -19,12 +24,16 @@ from .engine import NodeSession, RunRefused
 from .models import check_model_id
 from .outputs import AssetRef, decode_frames, outputs_of, run_info
 from .settings import Capability
+from .uploads import Uploads
 
 AUTO = ("", "auto")
 """Values of a common setting that leave it to the model."""
 
-IMAGE_ROLES = ("source", "reference", "mask")
+IMAGE_ROLES = {"source": "source", "reference": "reference", "mask": "mask"}
+VIDEO_ROLES = {"start_frame": "start-frame", "end_frame": "end-frame", "reference": "reference"}
+"""Each node's input sockets, and the API role each one sends its inputs as."""
 MAX_COUNT = 16
+MAX_DURATION_SECONDS = 120
 
 
 @dataclass(frozen=True)
@@ -38,6 +47,8 @@ class RunValues:
     aspect_ratio: str = ""
     resolution: str = ""
     count: int = 1
+    duration_seconds: float = 0
+    """0 leaves it to the model."""
     take: int = 0
     settings: str = ""
     project: str = ""
@@ -52,6 +63,14 @@ class ImageResult:
     info: str
 
 
+@dataclass(frozen=True)
+class VideoResult:
+    files: tuple[Path, ...]
+    """Each output's file, in order; the node reads them as `VIDEO`s, which decode lazily."""
+    assets: tuple[AssetRef, ...]
+    info: str
+
+
 def output_fields(values: RunValues) -> dict[str, Any]:
     """The common output settings the node sets, leaving out each one left to the model."""
     fields: dict[str, Any] = {}
@@ -61,59 +80,32 @@ def output_fields(values: RunValues) -> dict[str, Any]:
         fields["resolution"] = values.resolution.strip()
     if values.count != 1:
         fields["count"] = values.count
+    if values.duration_seconds:
+        seconds = values.duration_seconds
+        fields["durationSeconds"] = int(seconds) if seconds == int(seconds) else seconds
     return fields
 
 
 def check_values(values: RunValues, *, model: bool = True) -> bool | str:
     """What ComfyUI can check before queuing: the model ID's shape (unless `model` is False,
-    for a wired ID not known yet), the settings JSON and the count. Everything else is the API's
-    to check."""
+    for a wired ID not known yet), the settings JSON, the count and the duration. Everything
+    else is the API's to check."""
     shape = check_model_id(values.model_id) if model else True
     if shape is not True:
         return shape
     try:
         parse_settings(values.settings)
         check_number("count", values.count, minimum=1, maximum=MAX_COUNT, integer=True)
+        check_number(
+            "duration_seconds", values.duration_seconds, minimum=0, maximum=MAX_DURATION_SECONDS
+        )
     except InvalidRequest as error:
         return f"{error.param}: {error}"
     return True
 
 
 async def run_image(session: NodeSession, values: RunValues) -> ImageResult:
-    session.progress.update("preparing")
-    schema = await _request_schema(session, values.model_id, "image")
-    project = values.project.strip() or session.settings.project
-    uploads = session.uploads(project)
-    inputs: list[tuple[str, str]] = []
-    for role in IMAGE_ROLES:
-        value = values.inputs.get(role)
-        if value is None:
-            continue
-        if _is_assets(value):
-            inputs += [(role, ref.id) for ref in value]
-        elif role == "mask":
-            inputs += [(role, asset) for asset in await uploads.masks(value)]
-        else:
-            inputs += [(role, asset) for asset in await uploads.images(value)]
-    seed = _seed(schema, values.take)
-    folder_path = values.folder.strip()
-    project_id = await session.destinations.project(project)
-    if folder_path:
-        folder_id = await session.destinations.folder(project, folder_path)
-    elif not await session.destinations.sandboxed():
-        folder_id = session.settings.folder if not values.project.strip() else None
-    else:
-        folder_id = None
-    body = build(
-        model=values.model_id,
-        prompt=values.prompt or None,
-        inputs=inputs,
-        output=output_fields(values),
-        settings=parse_settings(values.settings),
-        seed=seed,
-        project_id=project_id,
-        folder_id=folder_id,
-    )
+    body = await _body(session, values, "image", IMAGE_ROLES)
     result = await session.run("image", body, take=values.take)
     assets = outputs_of(result.run)
     blobs = []
@@ -125,8 +117,89 @@ async def run_image(session: NodeSession, values: RunValues) -> ImageResult:
     return ImageResult(frames, assets, run_info(result.run, reused=result.reused))
 
 
+async def run_video(session: NodeSession, values: RunValues, folder: Path) -> VideoResult:
+    """Runs a video model and downloads each output into `folder`, where ComfyUI previews it.
+    The cap is always the user's video setting."""
+    body = await _body(session, values, "video", VIDEO_ROLES)
+    result = await session.run("video", body, take=values.take)
+    assets = outputs_of(result.run)
+    files = []
+    for index, ref in enumerate(assets, 1):
+        session.progress.update("downloading", f"{index} of {len(assets)}")
+        files.append(await _download_file(session, ref, folder))
+    return VideoResult(tuple(files), assets, run_info(result.run, reused=result.reused))
+
+
+async def _body(
+    session: NodeSession, values: RunValues, capability: Capability, roles: Mapping[str, str]
+) -> dict:
+    """The create body: the model's schema read first, so an unlisted model is refused before
+    anything is uploaded, then the inputs uploaded and the destination resolved."""
+    session.progress.update("preparing")
+    schema = await _request_schema(session, values.model_id, capability)
+    project = values.project.strip() or session.settings.project
+    uploads = session.uploads(project)
+    inputs: list[tuple[str, str]] = []
+    for socket, role in roles.items():
+        value = values.inputs.get(socket)
+        if value is not None:
+            inputs += [(role, asset) for asset in await _input_assets(uploads, socket, value)]
+    seed = _seed(schema, values.take)
+    folder_path = values.folder.strip()
+    project_id = await session.destinations.project(project)
+    if folder_path:
+        folder_id = await session.destinations.folder(project, folder_path)
+    elif not await session.destinations.sandboxed():
+        folder_id = session.settings.folder if not values.project.strip() else None
+    else:
+        folder_id = None
+    return build(
+        model=values.model_id,
+        prompt=values.prompt or None,
+        inputs=inputs,
+        output=output_fields(values),
+        settings=parse_settings(values.settings),
+        seed=seed,
+        project_id=project_id,
+        folder_id=folder_id,
+    )
+
+
+async def _input_assets(uploads: Uploads, socket: str, value: Any) -> list[str]:
+    """A socket's value as Library asset IDs: assets pass by ID, and local media is uploaded."""
+    if _is_assets(value):
+        return [ref.id for ref in value]
+    if socket == "mask":
+        return await uploads.masks(value)
+    if isinstance(value, Mapping) and "waveform" in value:
+        return await uploads.audio(value)
+    if hasattr(value, "save_to") and hasattr(value, "get_components"):
+        return [await uploads.video(value)]
+    return await uploads.images(value)
+
+
 def _is_assets(value: Any) -> bool:
     return isinstance(value, Sequence) and all(isinstance(item, AssetRef) for item in value)
+
+
+_SAFE_ID = re.compile(r"[A-Za-z0-9_-]{1,100}")
+
+
+async def _download_file(session: NodeSession, ref: AssetRef, folder: Path) -> Path:
+    """The asset's file in `folder`, named by its ID, downloaded unless an earlier queue already
+    did: an asset's bytes never change. A download stopped partway leaves nothing behind."""
+    if not _SAFE_ID.fullmatch(ref.id):
+        raise ValueError(f"ZeroGen returned an asset ID that can't name a file: {ref.id!r}")
+    path = folder / f"{ref.id}{mimetypes.guess_extension(ref.mime_type) or ''}"
+    if path.exists():
+        return path
+    partial = folder / f"{path.name}.{secrets.token_hex(4)}.part"
+    try:
+        await session.watch(session.client.assets.download(ref.id, partial))
+        os.replace(partial, path)
+    finally:
+        partial.unlink(missing_ok=True)
+    return path
 
 
 async def _request_schema(

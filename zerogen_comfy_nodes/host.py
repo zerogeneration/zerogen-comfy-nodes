@@ -4,6 +4,7 @@ With `nodes.py`, the only module that imports ComfyUI. It relies on ComfyUI inte
 pack's CI checks on the oldest and newest ComfyUI it supports:
 
 - `folder_paths.get_system_user_directory`, a folder ComfyUI never serves over HTTP;
+- `folder_paths.get_temp_directory`, for downloaded outputs that ComfyUI previews;
 - `PromptServer.instance`: its routes, its aiohttp app's middlewares, its on-prompt handlers,
   its user manager and its prompt queue;
 - `comfy_execution.utils.get_executing_context`, for the running prompt's ID.
@@ -22,6 +23,7 @@ import json
 import logging
 import os
 from collections.abc import AsyncIterator
+from pathlib import Path
 from typing import Any
 
 import comfy.model_management as model_management
@@ -170,6 +172,18 @@ def _prompt_run(prompt_id: str) -> Any:
 def progress(node_id: str) -> Progress:
     """Text under the node, as ComfyUI's partner nodes show progress."""
     return Progress(lambda text: PromptServer.instance.send_progress_text(text, node_id))
+
+
+TEMP_SUBFOLDER = "zerogen"
+
+
+def temp_folder() -> Path:
+    """Where run nodes keep the files they download for ComfyUI to preview and read: a folder in
+    ComfyUI's temp directory, which ComfyUI empties when it starts, as it does for its own
+    previews."""
+    path = Path(folder_paths.get_temp_directory()) / TEMP_SUBFOLDER
+    path.mkdir(parents=True, exist_ok=True)
+    return path
 
 
 def journal(user: str) -> Journal:

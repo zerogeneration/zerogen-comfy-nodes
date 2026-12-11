@@ -51,6 +51,7 @@ def values_from_json(body: dict[str, Any]) -> RunValues:
         aspect_ratio=text("aspect_ratio"),
         resolution=text("resolution"),
         count=number("count", 1),
+        duration_seconds=number("duration_seconds", 0),
         settings=text("settings"),
     )
 
