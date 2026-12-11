@@ -103,6 +103,8 @@ class Progress:
         self.status = "starting"
         self.detail = ""
         self.money = ""
+        self.run_id: str | None = None
+        self.ended = False
         self._ticker: asyncio.Task[None] | None = None
 
     def update(self, status: str, detail: str = "") -> None:
@@ -114,7 +116,24 @@ class Progress:
         parts += [part for part in (self.detail, self.money) if part]
         return " · ".join(parts)
 
+    def end(self, text: str) -> None:
+        """The node's last line, which stays: the ticker says nothing after it."""
+        self.ended = True
+        self.say(text)
+
+    def stopped(self) -> None:
+        """The last line after a Cancel, unless the run's cancel already said one."""
+        if self.ended:
+            return
+        if self.run_id is not None:
+            self.end(f"ZeroGen: stopped; {self.run_id} had already ended.")
+        elif self.status == "starting":
+            self.end("ZeroGen: stopped while starting the run; queuing it again picks it up.")
+        else:
+            self.end("ZeroGen: stopped before a run started; nothing charged.")
+
     def from_run(self, run: Any) -> None:
+        self.run_id = run.id
         ready = sum(output.status == "succeeded" for output in run.outputs)
         self.update(run.status, f"{ready} of {len(run.outputs)} outputs ready")
         billing = run.billing
@@ -126,6 +145,8 @@ class Progress:
     async def __aenter__(self) -> Progress:
         async def tick() -> None:
             while True:
+                if self.ended:
+                    return
                 with contextlib.suppress(Exception):
                     self.say(self.line())
                 await asyncio.sleep(1)
@@ -211,6 +232,7 @@ async def run(
         if entry.get("run_id") and entry.get("status") in REUSED:
             reused = await _reuse(client, entry["run_id"], watch, progress)
             if reused is not None:
+                progress.run_id = reused.id
                 return RunResult(reused, reused=True)
             journal.forget(key)
             entry = {}
@@ -388,7 +410,7 @@ async def _on_cancel(
     client: AsyncZeroGen, run_id: str, on_cancel: OnCancel, journal: Journal, progress: Progress
 ) -> None:
     if on_cancel == "finish":
-        progress.say(f"ZeroGen: stopped waiting; {run_id} finishes in ZeroGen.")
+        progress.end(f"ZeroGen: stopped waiting; {run_id} finishes in ZeroGen.")
         return
     try:
         cancelled = await asyncio.shield(
@@ -396,10 +418,10 @@ async def _on_cancel(
         )
     except BaseException as error:  # report it; the interrupt still propagates
         log.warning("ZeroGen Nodes: couldn't cancel run %s: %s", run_id, error)
-        progress.say(f"ZeroGen: couldn't cancel {run_id}; it may still finish and be charged.")
+        progress.end(f"ZeroGen: couldn't cancel {run_id}; it may still finish and be charged.")
         return
     journal.status(run_id, cancelled.status)
-    progress.say(cancel_line(cancelled))
+    progress.end(cancel_line(cancelled))
 
 
 def cancel_line(run: Any) -> str:
@@ -450,6 +472,13 @@ class NodeSession:
     @functools.cached_property
     def destinations(self) -> Destinations:
         return Destinations(self.client, self.watch)
+
+    def report(self, error: BaseException) -> None:
+        """The node's last line when it stops on an error or a Cancel."""
+        if isinstance(error, self.watch.interrupts):
+            self.progress.stopped()
+        else:
+            self.progress.end(f"ZeroGen: {error}")
 
     def uploads(self, project_id: str | None) -> Uploads:
         """Uploads for this node's local inputs, into the run's project `project_id`."""

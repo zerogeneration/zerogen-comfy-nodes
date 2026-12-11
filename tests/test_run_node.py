@@ -120,7 +120,8 @@ def test_a_same_variation_reuses_and_another_makes_a_new_take(
     first = execute(factory, tmp_path, values)
     again = execute(factory, tmp_path, values)
     other = execute(factory, tmp_path, replace(values, variation=2))
-    assert again.assets == first.assets and "reused an earlier take" in again.info
+    assert again.assets == first.assets and "reused an earlier take, no new charge" in again.info
+    assert "charged" not in again.info.replace("no new charge", "")
     assert other.assets != first.assets and len(stub.runs) == 2
 
 

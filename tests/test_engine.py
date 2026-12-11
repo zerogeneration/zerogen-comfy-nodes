@@ -386,3 +386,37 @@ def test_a_run_in_flight_that_s_out_of_reach_is_created_afresh(
     result = go(factory, journal, request())
     assert result.run.status == "succeeded" and result.run.id != "run_elsewhere"
     assert journal.get(key)["run_id"] == result.run.id
+
+
+def test_a_cancel_says_how_far_the_run_got_once() -> None:
+    def stopped_at(status: str, run_id: str | None = None) -> list[str]:
+        lines: list[str] = []
+        progress = Progress(lines.append)
+        progress.update(status)
+        progress.run_id = run_id
+        progress.stopped()
+        progress.stopped()
+        return lines
+
+    assert stopped_at("preparing") == ["ZeroGen: stopped before a run started; nothing charged."]
+    assert "queuing it again picks it up" in stopped_at("starting")[0]
+    assert stopped_at("downloading", "r1") == ["ZeroGen: stopped; r1 had already ended."]
+
+
+@pytest.mark.usefixtures("signed_in")
+def test_a_cancelled_run_keeps_its_cancel_line(
+    factory: ClientFactory, journal: Journal, stub: StubApi
+) -> None:
+    cancel = Cancel()
+    slow = {**IMAGE, "test": {"delaySeconds": 30}}
+    lines: list[str] = []
+
+    async def press() -> None:
+        while not stub.runs:
+            await asyncio.sleep(0.01)
+        cancel.pressed = True
+
+    with pytest.raises(Interrupted):
+        go(factory, journal, request(slow), cancel=cancel, meanwhile=press, lines=lines)
+    (run_id,) = stub.runs
+    assert lines[-1] == f"ZeroGen: cancelled {run_id}."

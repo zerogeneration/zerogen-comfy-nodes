@@ -161,10 +161,10 @@ class ZeroGenImage(io.ComfyNode):
         async with host.node_session(cls.hidden.unique_id) as session:
             try:
                 result = await run_image(session, values)
-            except Exception as error:
-                session.progress.say(f"ZeroGen: {error}")
+            except BaseException as error:
+                session.report(error)
                 raise
-            session.progress.say(f"ZeroGen: {result.info}")
+            session.progress.end(f"ZeroGen: {result.info}")
         images = torch.from_numpy(result.frames)
         return io.NodeOutput(
             images, result.assets, result.info, ui=ui.PreviewImage(images, cls=cls)

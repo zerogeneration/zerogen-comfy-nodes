@@ -60,12 +60,11 @@ def run_info(run: Any, *, reused: bool) -> str:
     cost, and each failed output's error."""
     done = sum(o.status == "succeeded" for o in run.outputs)
     parts = [run.id, run.status, f"{done} of {len(run.outputs)} outputs"]
-    parts.append(billing_text(run.billing))
+    # A reused run's billing is the earlier queue's; this queue charged nothing.
+    parts.append("reused an earlier take, no new charge" if reused else billing_text(run.billing))
     failures = [f"#{o.index} {o.error.code}" for o in run.outputs if o.error is not None]
     if failures:
         parts.append("failed: " + ", ".join(failures))
-    if reused:
-        parts.append("reused an earlier take")
     return " · ".join(parts)
 
 
