@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 
 import pytest
 
@@ -45,6 +46,15 @@ def test_model_ids_pass(value: str) -> None:
 def test_other_values_are_refused_with_a_reason(value: object) -> None:
     reason = check_model_id(value)
     assert isinstance(reason, str) and "model" in reason
+
+
+def test_the_picker_key_matches_the_test_probe_and_the_front_end() -> None:
+    root = Path(__file__).parent.parent
+    assert models.PICKER == "zerogen_model_picker"
+    assert f'"{models.PICKER}"' in (root / "tests/comfyui/probe_pack/__init__.py").read_text(
+        "utf-8"
+    )
+    assert f'"{models.PICKER}"' in (root / "web/zerogen.js").read_text("utf-8")
 
 
 def models_calls(stub: StubApi) -> int:

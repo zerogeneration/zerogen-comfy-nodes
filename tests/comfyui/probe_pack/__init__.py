@@ -55,11 +55,12 @@ class ZeroGenModelProbe(io.ComfyNode):
 
     @classmethod
     def define_schema(cls) -> io.Schema:
-        models = _pack_module("models")
+        # ComfyUI may load this pack before ZeroGen Nodes (directory order isn't sorted on
+        # Linux), so the schema can't reach into it. The test checks the key is models.PICKER.
         return io.Schema(
             node_id="ZeroGenTest_Model",
             category="ZeroGen/testing",
-            inputs=[io.String.Input("model_id", extra_dict={models.PICKER: "image"})],
+            inputs=[io.String.Input("model_id", extra_dict={"zerogen_model_picker": "image"})],
             outputs=[],
             is_output_node=True,
             not_idempotent=True,
