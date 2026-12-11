@@ -5,7 +5,7 @@ description = "Run ZeroGen models from ComfyUI, and load and save assets in your
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.10"
-dependencies = ["zerogen>=0.6,<0.7"]
+dependencies = ["zerogen>=0.6.1,<0.7"]
 classifiers = [
     "Operating System :: OS Independent",
 ]
