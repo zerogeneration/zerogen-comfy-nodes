@@ -11,17 +11,22 @@ Credentials it accepts:
   hasn't been revoked;
 - Sign in with ZeroGen with its own app IDs (`apps.APPS[apps.STUB]`). A device code is approved
   on the first poll unless `auto_approve` is off; tests then call `approve` or `deny`.
+
+Runs end `run_seconds` after they start, or the request's `test.delaySeconds`, and make no
+media. `Prefer: wait` holds a response without blocking, so only async clients may read runs.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import secrets
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import parse_qs
 
@@ -63,7 +68,8 @@ CATALOG = [
 ]
 """Invented models. The second organization can't run `stub/still-1/edit`."""
 
-Handler = Callable[["StubApi", httpx.Request], httpx.Response]
+Reply = httpx.Response | Awaitable[httpx.Response]
+Handler = Callable[["StubApi", httpx.Request], Reply]
 
 
 @dataclass
@@ -95,6 +101,11 @@ class StubApi:
         ]
     )
     revoked_keys: set[str] = field(default_factory=set)
+    run_seconds: float = 0.0
+    """How long a run takes, unless the request's test.delaySeconds says otherwise."""
+    run_cap: dict[str, int] = field(default_factory=lambda: {"test": 4, "live": 10})
+    """Runs in progress an organization may have, by mode, as the API's limits."""
+    retry_after: int = 1
     calls: list[tuple[str, str]] = field(default_factory=list)
     """Each request's method and path, for tests. Never its headers or body."""
 
@@ -105,16 +116,23 @@ class StubApi:
         self._access: dict[str, _Grant] = {}
         self.revoked_refresh_tokens = 0
         self.sign_ins_ended = False
+        self.runs: dict[str, _Run] = {}
+        self._idempotent: dict[tuple[str, str], str] = {}
 
     # ------------------------------------------------------------------ transport
     def transport(self) -> httpx.MockTransport:
         """A transport for both `httpx.Client` and `httpx.AsyncClient`."""
         return httpx.MockTransport(self.handle)
 
-    def handle(self, request: httpx.Request) -> httpx.Response:
+    def handle(self, request: httpx.Request) -> Reply:
         with self._lock:
             self.calls.append((request.method, request.url.path))
             route = _ROUTES.get((request.method, request.url.host, request.url.path))
+            if route is None and request.url.host == API.host:
+                for (method, pattern), handler in _PATTERNS.items():
+                    if method == request.method and pattern.fullmatch(request.url.path):
+                        route = handler
+                        break
             if route is None:
                 return _error(404, "not_found", f"The stub has no {request.method} {request.url}")
             return route(self, request)
@@ -211,6 +229,49 @@ class StubApi:
             )
         return match
 
+    def _run_for(self, request: httpx.Request, run_id: str) -> _Run | httpx.Response:
+        caller = self._caller(request)
+        if isinstance(caller, httpx.Response):
+            return caller
+        organization = self._organization(request, caller)
+        if isinstance(organization, httpx.Response):
+            return organization
+        found = self.runs.get(run_id)
+        if found is None or found.organization != organization["id"]:
+            return _error(404, "not_found", "No such run.")
+        return found
+
+    def _rate_limited(self, reason: str) -> httpx.Response:
+        return _error(
+            429,
+            "rate_limited",
+            "Too many runs in progress." if reason == "running_cap" else "Too many requests.",
+            retryable=True,
+            details={"reason": reason},
+            headers={"Retry-After": str(self.retry_after)},
+        )
+
+    def _reply(self, run_id: str, request: httpx.Request, *, created: bool = False) -> Reply:
+        """The run now, or, with `Prefer: wait=N`, once it ends or N seconds pass."""
+        status = 201 if created else 200
+        match = re.fullmatch(r"wait=(\d+)", request.headers.get("Prefer", ""))
+        found = self.runs[run_id]
+        hold = min(int(match.group(1)), max(found.ends - time.time(), 0)) if match else 0
+        if hold <= 0 or found.ended(time.time()) is not None:
+            return _json(found.to_json(time.time()), status)
+
+        async def held() -> httpx.Response:
+            deadline = time.time() + hold
+            while time.time() < deadline:
+                with self._lock:
+                    if found.ended(time.time()) is not None:
+                        break
+                await asyncio.sleep(min(0.05, max(deadline - time.time(), 0)))
+            with self._lock:
+                return _json(found.to_json(time.time()), status)
+
+        return held()
+
 
 # ---------------------------------------------------------------------- /v1
 def _me(stub: StubApi, request: httpx.Request) -> httpx.Response:
@@ -256,6 +317,206 @@ def _models(stub: StubApi, request: httpx.Request) -> httpx.Response:
     page = models[start : start + limit]
     more = start + limit < len(models)
     return _json({"data": page, "nextCursor": str(start + limit) if more else None})
+
+
+_PRICES = {"image": 40_000, "video": 100_000, "speech": 10_000}
+"""Micro-USD per image, per second of video, and per speech output."""
+
+
+def _iso(seconds: float | None) -> str | None:
+    if seconds is None:
+        return None
+    return (
+        datetime.fromtimestamp(seconds, timezone.utc)
+        .isoformat(timespec="milliseconds")
+        .replace("+00:00", "Z")
+    )
+
+
+@dataclass
+class _Run:
+    id: str
+    organization: str
+    mode: str
+    model: dict[str, Any]
+    project_id: str
+    price: int
+    created: float
+    ends: float
+    outcomes: list[str]
+    cancelled: float | None = None
+
+    def ended(self, now: float) -> float | None:
+        if self.cancelled is not None:
+            return self.cancelled
+        return self.ends if now >= self.ends else None
+
+    def to_json(self, now: float) -> dict[str, Any]:
+        ended = self.ended(now)
+        outputs = []
+        for index, outcome in enumerate(self.outcomes):
+            if self.cancelled is not None and self.cancelled < self.ends:
+                status = "cancelled"
+            elif ended is None:
+                status = "running"
+            else:
+                status = "succeeded" if outcome == "succeeded" else "failed"
+            outputs.append(
+                {
+                    "index": index,
+                    "status": status,
+                    "asset": self._asset(index) if status == "succeeded" else None,
+                    "error": None
+                    if status != "failed"
+                    else {
+                        "code": outcome,
+                        "message": f"The stub rehearsed {outcome}.",
+                        "param": None,
+                        "retryable": False,
+                        "details": None,
+                    },
+                    "warnings": [],
+                    "draft": None,
+                }
+            )
+        succeeded = sum(o["status"] == "succeeded" for o in outputs)
+        if ended is None:
+            status = "running"
+        elif self.cancelled is not None and self.cancelled < self.ends:
+            status = "cancelled"
+        else:
+            status = {len(outputs): "succeeded", 0: "failed"}.get(succeeded, "partial")
+        per_output = self.price // max(len(outputs), 1)
+        test = self.mode == "test"
+        return {
+            "id": self.id,
+            "projectId": self.project_id,
+            "kind": "generation",
+            "model": self.model["id"],
+            "modelVersion": None,
+            "status": status,
+            "outputs": outputs,
+            "error": None,
+            "billing": {
+                "mode": self.mode if test else "platform",
+                "state": "held" if ended is None else ("charged" if succeeded else "released"),
+                "hold": {"state": "running", "endedAt": None} if ended is None else None,
+                "quotedMicroUsd": self.price,
+                "heldMicroUsd": (0 if test else self.price) if ended is None else None,
+                "chargedMicroUsd": None
+                if ended is None
+                else (0 if test else per_output * succeeded),
+            },
+            "createdBy": {"id": "user_stub", "name": None},
+            "createdVia": "api",
+            "createdAt": _iso(self.created),
+            "startedAt": _iso(self.created),
+            "endedAt": _iso(ended),
+            "request": None,
+            "webUrl": None,
+        }
+
+    def _asset(self, index: int) -> dict[str, Any]:
+        video = self.model["capability"] == "video"
+        return {
+            "id": f"asset_{self.id[4:]}_{index}",
+            "mimeType": "video/mp4" if video else "image/png",
+            "width": 64,
+            "height": 64,
+            "durationMs": 1000 if video else None,
+            "preview": None,
+        }
+
+
+def _create_run(stub: StubApi, request: httpx.Request) -> Reply:
+    caller = stub._caller(request)
+    if isinstance(caller, httpx.Response):
+        return caller
+    organization = stub._organization(request, caller)
+    if isinstance(organization, httpx.Response):
+        return organization
+    key = request.headers.get("Idempotency-Key")
+    if key and (organization["id"], key) in stub._idempotent:
+        return stub._reply(stub._idempotent[(organization["id"], key)], request, created=True)
+    try:
+        body = json.loads(request.content or b"{}")
+    except ValueError:
+        return _error(400, "invalid_json", "The body isn't JSON.")
+    model = next((m for m in CATALOG if m["id"] == body.get("model")), None)
+    if model is None or (organization["id"] != "org_stub" and model["id"] == "stub/still-1/edit"):
+        return _error(
+            400, "model_unavailable", "This organization can't run that model.", param="model"
+        )
+    rehearsal = body.get("test") or {}
+    if rehearsal and caller["mode"] != "test":
+        return _error(400, "validation_failed", "Only test credentials rehearse.", param="test")
+    reject = rehearsal.get("reject")
+    if reject == "rate_limited":
+        return stub._rate_limited("request_limit")
+    if reject == "insufficient_balance":
+        return _error(402, "insufficient_balance", "The organization's balance is too low.")
+    if reject == "model_unavailable":
+        return _error(
+            400, "model_unavailable", "The stub rehearsed model_unavailable.", param="model"
+        )
+    output = body.get("output") or {}
+    count = int(output.get("count", 1))
+    if model["capability"] == "video":
+        price = _PRICES["video"] * int(output.get("durationSeconds", 5))
+    else:
+        price = _PRICES[model["capability"]] * count
+    cap = body.get("maxCostMicroUsd")
+    if cap is not None and price > cap:
+        return _error(
+            402,
+            "cost_limit_exceeded",
+            "The quote is over maxCostMicroUsd.",
+            details={"quotedMicroUsd": price, "maxCostMicroUsd": cap},
+        )
+    now = time.time()
+    busy = sum(
+        1
+        for r in stub.runs.values()
+        if r.organization == organization["id"]
+        and r.mode == caller["mode"]
+        and r.ended(now) is None
+    )
+    if busy >= stub.run_cap[caller["mode"]]:
+        return stub._rate_limited("running_cap")
+    outcomes = list(rehearsal.get("outputs") or [])
+    outcomes += ["succeeded"] * (count - len(outcomes))
+    run_id = f"run_{secrets.token_hex(8)}"
+    seconds = float(rehearsal.get("delaySeconds", stub.run_seconds))
+    stub.runs[run_id] = _Run(
+        id=run_id,
+        organization=organization["id"],
+        mode=caller["mode"],
+        model=model,
+        project_id=body.get("projectId")
+        or ("proj_sandbox" if caller["mode"] == "test" else "proj_default"),
+        price=price,
+        created=now,
+        ends=now + seconds,
+        outcomes=outcomes[:count],
+    )
+    if key:
+        stub._idempotent[(organization["id"], key)] = run_id
+    return stub._reply(run_id, request, created=True)
+
+
+def _get_run(stub: StubApi, request: httpx.Request) -> Reply:
+    found = stub._run_for(request, request.url.path.rsplit("/", 1)[1])
+    return found if isinstance(found, httpx.Response) else stub._reply(found.id, request)
+
+
+def _cancel_run(stub: StubApi, request: httpx.Request) -> Reply:
+    found = stub._run_for(request, request.url.path.split("/")[3])
+    if isinstance(found, httpx.Response):
+        return found
+    now = time.time()
+    if found.ended(now) is None:
+        found.cancelled = now
+    return _json(found.to_json(now))
 
 
 # ---------------------------------------------------------------------- sign-in server
@@ -349,6 +610,7 @@ def _issue(stub: StubApi, grant: _Grant, *, for_api: bool) -> httpx.Response:
 _ROUTES: dict[tuple[str, str, str], Handler] = {
     ("GET", API.host, "/v1/me"): _me,
     ("GET", API.host, "/v1/models"): _models,
+    ("POST", API.host, "/v1/runs"): _create_run,
     ("GET", API.host, "/.well-known/oauth-protected-resource/v1"): _protected_resource,
     ("GET", "auth.zerogen.invalid", "/.well-known/oauth-authorization-server"): (
         _authorization_server
@@ -356,6 +618,12 @@ _ROUTES: dict[tuple[str, str, str], Handler] = {
     ("POST", "auth.zerogen.invalid", "/device"): _device,
     ("POST", "auth.zerogen.invalid", "/token"): _token,
     ("POST", "auth.zerogen.invalid", "/revoke"): _revoke,
+}
+
+
+_PATTERNS: dict[tuple[str, re.Pattern[str]], Handler] = {
+    ("GET", re.compile(r"/v1/runs/run_[0-9a-f]+")): _get_run,
+    ("POST", re.compile(r"/v1/runs/run_[0-9a-f]+/cancel")): _cancel_run,
 }
 
 
@@ -370,23 +638,32 @@ def _form(request: httpx.Request) -> dict[str, str]:
     return {k: v[0] for k, v in parse_qs(request.content.decode()).items()}
 
 
-def _json(body: Any, status: int = 200) -> httpx.Response:
+def _json(body: Any, status: int = 200, headers: dict[str, str] | None = None) -> httpx.Response:
     return httpx.Response(
         status,
         content=json.dumps(body).encode(),
-        headers={"Content-Type": "application/json", "Request-Id": "req_stub"},
+        headers={"Content-Type": "application/json", "Request-Id": "req_stub", **(headers or {})},
     )
 
 
-def _error(status: int, code: str, message: str, retryable: bool = False) -> httpx.Response:
+def _error(
+    status: int,
+    code: str,
+    message: str,
+    retryable: bool = False,
+    *,
+    param: str | None = None,
+    details: dict[str, Any] | None = None,
+    headers: dict[str, str] | None = None,
+) -> httpx.Response:
     error = {
         "code": code,
         "message": message,
-        "param": None,
+        "param": param,
         "retryable": retryable,
-        "details": None,
+        "details": details,
     }
-    return _json({"error": error}, status)
+    return _json({"error": error}, status, headers)
 
 
 def _oauth_error(status: int, error: str) -> httpx.Response:

@@ -8,6 +8,7 @@ folder, and tells a running prompt which user queued it, in multi-user mode.
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import socket
@@ -47,6 +48,13 @@ class Comfy:
 
     def log_text(self) -> str:
         return self.log.read_text(encoding="utf-8", errors="replace")
+
+    def journal(self, user: str) -> dict[str, Any]:
+        path = self.log.parent / "user/__zerogen" / user / "api.zerogen.invalid_v1/journal.json"
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))["runs"]
+        except FileNotFoundError:
+            return {}
 
 
 def _free_port() -> int:
@@ -229,3 +237,49 @@ def test_a_model_id_is_a_string_the_picker_fills(comfy: Comfy) -> None:
     )
     assert entry["status"]["status_str"] == "success", entry["status"]
     assert entry["outputs"]["1"]["zerogen_model"] == [unlisted]
+
+
+def _run_probe(label: str, variation: int = 1, delay: float = 0, nonce: int = 0) -> dict[str, Any]:
+    inputs = {"label": label, "variation": variation, "delay": delay, "nonce": nonce}
+    return {"1": {"class_type": "ZeroGenTest_Run", "inputs": inputs}}
+
+
+def test_a_run_is_journaled_and_the_same_take_reused(comfy: Comfy) -> None:
+    erin = _new_user(comfy, "erin")
+    with comfy.http(erin) as http:
+        http.post("/zerogen/key", json={"api_key": TEST_KEY}).raise_for_status()
+    first = _run(comfy, erin, _run_probe("a lighthouse"))
+    assert first["status"]["status_str"] == "success", first["status"]
+    report = first["outputs"]["1"]["zerogen_run"][0]
+    assert report["status"] == "succeeded" and report["reused"] is False
+    assert report["user"] == erin
+    # A new nonce misses ComfyUI's cache, as an eviction or a restart would: the journal reuses.
+    again = _run(comfy, erin, _run_probe("a lighthouse", nonce=1))
+    again = again["outputs"]["1"]["zerogen_run"][0]
+    assert again["reused"] is True and again["run_id"] == report["run_id"]
+    other = _run(comfy, erin, _run_probe("a lighthouse", variation=2, nonce=2))
+    assert other["outputs"]["1"]["zerogen_run"][0]["run_id"] != report["run_id"]
+
+
+def test_cancel_cancels_the_run_in_zerogen(comfy: Comfy) -> None:
+    gus = _new_user(comfy, "gus")
+    with comfy.http(gus) as http:
+        http.post("/zerogen/key", json={"api_key": TEST_KEY}).raise_for_status()
+        queued = http.post("/prompt", json={"prompt": _run_probe("slow", delay=60)})
+        prompt_id = queued.json()["prompt_id"]
+        deadline = time.time() + 30
+        while not any(e.get("run_id") for e in comfy.journal(gus).values()):
+            assert time.time() < deadline, "the run never started"
+            time.sleep(0.2)
+        pressed = time.time()
+        http.post("/interrupt", json={}).raise_for_status()
+        while True:
+            history = http.get(f"/history/{prompt_id}").json()
+            if prompt_id in history:
+                break
+            assert time.time() - pressed < 10, "Cancel didn't stop the wait"
+            time.sleep(0.2)
+    assert history[prompt_id]["status"]["status_str"] == "error"
+    assert "execution_interrupted" in str(history[prompt_id]["status"]["messages"])
+    (entry,) = comfy.journal(gus).values()
+    assert entry["status"] == "cancelled"

@@ -75,9 +75,45 @@ class ZeroGenModelProbe(io.ComfyNode):
         return io.NodeOutput(ui={"zerogen_model": [model_id]})
 
 
+class ZeroGenRunProbe(io.ComfyNode):
+    """A run through the pack's engine, as a run node makes one, on the stub. `nonce` isn't
+    part of the request: changing it misses ComfyUI's cache, as an eviction or restart would,
+    so the journal decides."""
+
+    @classmethod
+    def define_schema(cls) -> io.Schema:
+        return io.Schema(
+            node_id="ZeroGenTest_Run",
+            category="ZeroGen/testing",
+            inputs=[
+                io.String.Input("label"),
+                io.Int.Input("variation", default=1),
+                io.Float.Input("delay", default=0.0),
+                io.Int.Input("nonce", default=0),
+            ],
+            outputs=[],
+            hidden=[io.Hidden.unique_id],
+            is_output_node=True,
+            not_idempotent=True,
+        )
+
+    @classmethod
+    async def execute(cls, label: str, variation: int, delay: float, nonce: int) -> io.NodeOutput:
+        body = {"model": "stub/still-1/generate", "prompt": label, "test": {"delaySeconds": delay}}
+        async with _host().node_session(cls.hidden.unique_id) as session:
+            result = await session.run("image", body, variation=variation)
+            report = {
+                "user": session.user,
+                "run_id": result.run.id,
+                "status": result.run.status,
+                "reused": result.reused,
+            }
+        return io.NodeOutput(ui={"zerogen_run": [report]})
+
+
 class ProbeExtension(ComfyExtension):
     async def get_node_list(self):
-        return [ZeroGenProbe, ZeroGenModelProbe]
+        return [ZeroGenProbe, ZeroGenModelProbe, ZeroGenRunProbe]
 
 
 async def comfy_entrypoint() -> ComfyExtension:

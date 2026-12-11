@@ -1,0 +1,273 @@
+"""The run engine against the stub, with a stand-in for ComfyUI's Cancel."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Awaitable, Callable
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+
+from tests.support import TEST_KEY
+from zerogen_comfy_nodes import engine
+from zerogen_comfy_nodes.body import request_key
+from zerogen_comfy_nodes.clients import ClientFactory
+from zerogen_comfy_nodes.credentials import CredentialStore
+from zerogen_comfy_nodes.engine import (
+    OverCap,
+    Progress,
+    RunRefused,
+    RunRequest,
+    RunResult,
+    Watcher,
+)
+from zerogen_comfy_nodes.journal import Journal
+from zerogen_comfy_nodes.stub import StubApi
+
+IMAGE = {"model": "stub/still-1/generate", "prompt": "a lighthouse", "output": {"count": 2}}
+
+
+class Interrupted(BaseException):
+    """Stands in for ComfyUI 0.48's InterruptProcessingException, a BaseException."""
+
+
+class Cancel:
+    def __init__(self) -> None:
+        self.pressed = False
+
+    def interrupt(self) -> None:
+        self.pressed = False
+        raise Interrupted
+
+    def watcher(self) -> Watcher:
+        return Watcher(lambda: self.pressed, self.interrupt, (Interrupted,), check_seconds=0.01)
+
+
+@pytest.fixture
+def journal(tmp_path: Path) -> Journal:
+    return Journal(tmp_path / "journal.json")
+
+
+@pytest.fixture
+def signed_in(credentials: CredentialStore) -> None:
+    credentials.store_api_key("default", TEST_KEY)
+
+
+def request(body: dict[str, Any] = IMAGE, **changes: Any) -> RunRequest:
+    fields = {"body": body, "variation": 1, "cap_micro_usd": 2_000_000, "on_cancel": "cancel"}
+    return RunRequest(**{**fields, **changes})
+
+
+def go(
+    factory: ClientFactory,
+    journal: Journal,
+    run_request: RunRequest,
+    *,
+    cancel: Cancel | None = None,
+    lines: list[str] | None = None,
+    meanwhile: Callable[[], Awaitable[None]] | None = None,
+) -> RunResult:
+    async def main() -> RunResult:
+        async with factory.session("default") as client:
+            progress = Progress((lines if lines is not None else []).append)
+            work = engine.run(
+                client,
+                run_request,
+                journal=journal,
+                watch=(cancel or Cancel()).watcher(),
+                progress=progress,
+            )
+            if meanwhile is None:
+                return await work
+            task = asyncio.ensure_future(work)
+            await meanwhile()
+            return await task
+
+    return asyncio.run(main())
+
+
+def creates(stub: StubApi) -> int:
+    return stub.calls.count(("POST", "/v1/runs"))
+
+
+@pytest.mark.usefixtures("signed_in")
+def test_a_run_ends_and_the_same_take_is_reused(
+    factory: ClientFactory, journal: Journal, stub: StubApi
+) -> None:
+    first = go(factory, journal, request())
+    assert first.run.status == "succeeded" and not first.reused
+    assert [o.status for o in first.run.outputs] == ["succeeded", "succeeded"]
+    again = go(factory, journal, request())
+    assert again.reused and again.run.id == first.run.id
+    other = go(factory, journal, request(variation=2))
+    assert not other.reused and other.run.id != first.run.id
+    assert creates(stub) == 2
+
+
+@pytest.mark.usefixtures("signed_in")
+def test_the_cap_refuses_before_anything_runs(
+    factory: ClientFactory, journal: Journal, stub: StubApi
+) -> None:
+    with pytest.raises(OverCap) as refused:
+        go(factory, journal, request(cap_micro_usd=10_000))
+    assert refused.value.quoted_micro_usd == 80_000
+    assert "$0.08" in refused.value.message and "$0.01" in refused.value.message
+    assert stub.runs == {}
+    entry = journal.get(request_key(IMAGE, 1))
+    assert entry["status"] == "refused" and entry["idempotency_key"] is None
+    assert go(factory, journal, request()).run.status == "succeeded"
+
+
+@pytest.mark.usefixtures("signed_in")
+def test_a_lost_response_gets_the_same_run_back(
+    factory: ClientFactory, journal: Journal, stub: StubApi
+) -> None:
+    key = journal.begin(request_key(IMAGE, 1), IMAGE["model"])
+
+    async def lost_response() -> None:  # the create arrived; its answer never did
+        async with factory.session("default") as client:
+            await client.runs.create(IMAGE, idempotency_key=key)
+
+    asyncio.run(lost_response())
+    (started,) = stub.runs
+    assert go(factory, journal, request()).run.id == started
+    assert len(stub.runs) == 1
+
+
+@pytest.mark.usefixtures("signed_in")
+def test_a_full_run_cap_waits_for_a_slot(
+    factory: ClientFactory, journal: Journal, stub: StubApi
+) -> None:
+    stub.run_cap["test"] = 1
+    slow = {**IMAGE, "test": {"delaySeconds": 1}}
+    lines: list[str] = []
+
+    async def occupy() -> None:
+        async with factory.session("default") as client:
+            await client.runs.create(slow)
+
+    asyncio.run(occupy())
+    result = go(factory, journal, request(), lines=lines)
+    assert result.run.status == "succeeded"
+    assert creates(stub) >= 3  # the occupying run, a 429, then the run once a slot freed
+
+
+@pytest.mark.usefixtures("signed_in")
+def test_cancel_cancels_the_run_in_zerogen(
+    factory: ClientFactory, journal: Journal, stub: StubApi
+) -> None:
+    cancel = Cancel()
+    slow = {**IMAGE, "test": {"delaySeconds": 30}}
+
+    async def press() -> None:
+        while not stub.runs:
+            await asyncio.sleep(0.01)
+        cancel.pressed = True
+
+    with pytest.raises(Interrupted):
+        go(factory, journal, request(slow), cancel=cancel, meanwhile=press)
+    (run,) = stub.runs.values()
+    assert run.cancelled is not None
+    assert journal.get(request_key(slow, 1))["status"] == "cancelled"
+    # A cancelled take isn't reused: queuing again starts another.
+    quick = {**IMAGE, "test": {"delaySeconds": 0}}
+    assert go(factory, journal, request(quick)).run.status == "succeeded"
+
+
+@pytest.mark.usefixtures("signed_in")
+def test_let_it_finish_leaves_the_run_and_resumes_it(
+    factory: ClientFactory, journal: Journal, stub: StubApi
+) -> None:
+    cancel = Cancel()
+    slow = {**IMAGE, "test": {"delaySeconds": 1}}
+
+    async def press() -> None:
+        while not stub.runs:
+            await asyncio.sleep(0.01)
+        cancel.pressed = True
+
+    with pytest.raises(Interrupted):
+        go(
+            factory,
+            journal,
+            request(slow, on_cancel="finish"),
+            cancel=cancel,
+            meanwhile=press,
+        )
+    (run_id,) = stub.runs
+    assert stub.runs[run_id].cancelled is None
+    assert journal.get(request_key(slow, 1))["status"] == "running"
+    resumed = go(factory, journal, request(slow, on_cancel="finish"))
+    assert resumed.run.id == run_id and resumed.run.status == "succeeded"
+    assert creates(stub) == 1
+
+
+@pytest.mark.usefixtures("signed_in")
+def test_a_failed_take_is_returned_but_never_reused(
+    factory: ClientFactory, journal: Journal, stub: StubApi
+) -> None:
+    failing = {**IMAGE, "test": {"outputs": ["provider_error", "provider_error"]}}
+    first = go(factory, journal, request(failing))
+    assert first.run.status == "failed"
+    assert first.run.outputs[0].error.code == "provider_error"
+    second = go(factory, journal, request(failing))
+    assert second.run.id != first.run.id and creates(stub) == 2
+
+
+@pytest.mark.usefixtures("signed_in")
+def test_a_refusal_is_reported_and_not_retried(
+    factory: ClientFactory, journal: Journal, stub: StubApi
+) -> None:
+    with pytest.raises(RunRefused) as refused:
+        go(factory, journal, request({**IMAGE, "model": "stub/nothing-like/it"}))
+    assert refused.value.code == "model_unavailable"
+    assert creates(stub) == 1
+
+
+@pytest.mark.usefixtures("signed_in")
+def test_waits_are_held_not_hammered(
+    factory: ClientFactory, journal: Journal, stub: StubApi
+) -> None:
+    slow = {**IMAGE, "test": {"delaySeconds": 1}}
+    lines: list[str] = []
+    assert go(factory, journal, request(slow), lines=lines).run.status == "succeeded"
+    reads = sum(method == "GET" and path.startswith("/v1/runs/") for method, path in stub.calls)
+    assert reads <= 2
+
+
+@pytest.mark.usefixtures("signed_in")
+def test_a_dropped_connection_while_waiting_is_retried(
+    factory: ClientFactory, journal: Journal, stub: StubApi, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(engine, "TRANSIENT_RETRIES", 3)
+    sleeps: list[float] = []
+    original = Watcher.sleep
+
+    async def quick_sleep(self: Watcher, seconds: float) -> None:
+        sleeps.append(seconds)
+        await original(self, 0)
+
+    monkeypatch.setattr(Watcher, "sleep", quick_sleep)
+    handle = stub.handle
+    dropped = {"count": 0}
+
+    def flaky(request: httpx.Request) -> Any:
+        if request.method == "GET" and dropped["count"] < 2:
+            dropped["count"] += 1
+            raise httpx.ConnectError("dropped")
+        return handle(request)
+
+    monkeypatch.setattr(stub, "handle", flaky)
+    slow = {**IMAGE, "test": {"delaySeconds": 0.2}}
+    assert go(factory, journal, request(slow)).run.status == "succeeded"
+    assert dropped["count"] == 2 and len(sleeps) >= 2
+
+
+def test_progress_reads_well() -> None:
+    lines: list[str] = []
+    progress = Progress(lines.append)
+    progress.update("running", "1 of 2 outputs ready")
+    progress.money = "quote $0.08"
+    assert progress.line() == "ZeroGen: running · 0:00 · 1 of 2 outputs ready · quote $0.08"

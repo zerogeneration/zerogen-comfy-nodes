@@ -16,11 +16,14 @@ another user's ID), so per-user credentials give attribution among trusted artis
 
 from __future__ import annotations
 
+import contextlib
 import contextvars
 import logging
 import os
+from collections.abc import AsyncIterator
 from typing import Any
 
+import comfy.model_management as model_management
 import folder_paths
 from aiohttp import web
 from comfy.cli_args import args
@@ -31,7 +34,9 @@ from .account import Account
 from .backend import Backend, from_environment
 from .clients import ClientFactory, PromptClients
 from .credentials import CredentialStore, UnknownUser
+from .engine import NodeSession, Progress, Watcher
 from .exposure import request_warnings, server_warnings
+from .journal import Journal
 from .models import ModelCatalog
 from .routes import RouteContext, add_routes
 from .settings import SettingsStore
@@ -115,6 +120,63 @@ def prompt_user(prompt_id: str) -> str:
             "Send the comfy-user header with POST /prompt."
         )
     return user
+
+
+def watcher(prompt_id: str) -> Watcher:
+    """Watches ComfyUI's Cancel for the prompt `prompt_id`.
+
+    Up to 0.4x, Cancel sets one global flag that running nodes check. From ComfyUI 0.48, prompts
+    can run side by side: the global flag is set only for the prompt holding the turn, and a node
+    awaiting ZeroGen has given its turn up, so its prompt's own flag is read instead. Clearing
+    the global flag there would swallow another prompt's Cancel, so it's left alone.
+    """
+
+    def interrupted() -> bool:
+        run = _prompt_run(prompt_id)
+        if run is not None:
+            return bool(run.interrupted)
+        return model_management.processing_interrupted()
+
+    def interrupt() -> None:
+        if _prompt_run(prompt_id) is None:
+            model_management.throw_exception_if_processing_interrupted()
+        raise model_management.InterruptProcessingException()
+
+    return Watcher(interrupted, interrupt, (model_management.InterruptProcessingException,))
+
+
+def _prompt_run(prompt_id: str) -> Any:
+    """ComfyUI 0.48's record of a running prompt, or None on a ComfyUI without one."""
+    interrupt_prompt = getattr(PromptServer.instance.prompt_queue, "interrupt_prompt", None)
+    executor = getattr(interrupt_prompt, "__self__", None)
+    for run in getattr(executor, "runs", ()):
+        if getattr(run, "prompt_id", None) == prompt_id and hasattr(run, "interrupted"):
+            return run
+    return None
+
+
+def progress(node_id: str) -> Progress:
+    """Text under the node, as ComfyUI's partner nodes show progress."""
+    return Progress(lambda text: PromptServer.instance.send_progress_text(text, node_id))
+
+
+def journal(user: str) -> Journal:
+    return Journal(pack().credentials.folder(user) / "journal.json")
+
+
+@contextlib.asynccontextmanager
+async def node_session(node_id: str) -> AsyncIterator[NodeSession]:
+    """Everything a run node needs while it executes, for the user who queued the prompt."""
+    prompt_id = running_prompt_id()
+    if prompt_id is None:
+        raise RuntimeError("ZeroGen nodes run only inside a ComfyUI prompt.")
+    user = prompt_user(prompt_id)
+    settings = pack().settings.load(user)
+    async with (
+        pack().prompt_clients.lease(prompt_id, user) as client,
+        progress(node_id) as line,
+    ):
+        yield NodeSession(user, client, settings, journal(user), watcher(prompt_id), line)
 
 
 def running_prompt_id() -> str | None:
