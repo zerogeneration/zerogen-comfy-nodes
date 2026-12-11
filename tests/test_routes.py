@@ -14,6 +14,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from tests.support import TEST_KEY
 from zerogen_comfy_nodes.account import Account
 from zerogen_comfy_nodes.credentials import UnknownUser
+from zerogen_comfy_nodes.models import ModelCatalog
 from zerogen_comfy_nodes.routes import RouteContext, add_routes
 from zerogen_comfy_nodes.settings import SettingsStore
 from zerogen_comfy_nodes.stub import StubApi
@@ -34,6 +35,7 @@ def serve(account: Account, scenario: Scenario) -> None:
         context = RouteContext(
             account=account,
             settings=SettingsStore(account.credentials),
+            models=ModelCatalog(account.factory),
             request_user=request_user,
             warnings=lambda request: ["a warning"],
         )
@@ -135,5 +137,23 @@ def test_settings_round_trip(account: Account) -> None:
         assert (await body(refused))["error"]["param"] == "on_cancel"
         other = await body(await client.get("/zerogen/settings", headers={"comfy-user": "bob_2"}))
         assert other["settings"]["cap_usd"]["video"] == 10.0
+
+    serve(account, scenario)
+
+
+def test_the_model_picker_reads_the_user_s_catalog(account: Account) -> None:
+    async def scenario(client: TestClient) -> None:
+        refused = await client.get("/zerogen/models?capability=image")
+        assert refused.status == 401
+        assert (await body(refused))["error"]["code"] == "not_signed_in"
+        await client.post("/zerogen/key", json={"api_key": TEST_KEY})
+        listed = await body(await client.get("/zerogen/models?capability=video"))
+        assert [m["id"] for m in listed["models"]] == [
+            "stub/motion-1/text-to-video",
+            "stub/motion-1/image-to-video",
+        ]
+        bad = await client.get("/zerogen/models?capability=music")
+        assert bad.status == 400
+        assert (await body(bad))["error"]["code"] == "invalid_capability"
 
     serve(account, scenario)

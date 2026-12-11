@@ -1,4 +1,5 @@
-"""The pack's routes on ComfyUI's server, for its account dialog. None returns a key or a token.
+"""The pack's routes on ComfyUI's server, for its dialogs and pickers. None returns a key or a
+token.
 
 ComfyUI refuses cross-site requests to them while it's reached on a loopback address, but anyone
 who can reach the server can call them, so they stay to the account and, later, reads.
@@ -12,10 +13,13 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
+import zerogen
 from aiohttp import web
 
-from .account import Account, AccountError
+from .account import Account, AccountError, describe
+from .clients import NotSignedIn
 from .credentials import UnknownUser
+from .models import CAPABILITIES, ModelCatalog
 from .settings import DEFAULTS, InvalidSettings, SettingsStore
 
 Handler = Callable[[web.Request], Awaitable[web.StreamResponse]]
@@ -25,6 +29,7 @@ Handler = Callable[[web.Request], Awaitable[web.StreamResponse]]
 class RouteContext:
     account: Account
     settings: SettingsStore
+    models: ModelCatalog
     request_user: Callable[[web.Request], str]
     """The ComfyUI user a request comes from; raises `UnknownUser`."""
     warnings: Callable[[web.Request], list[str]]
@@ -93,6 +98,29 @@ def add_routes(routes: web.RouteTableDef, context: RouteContext) -> None:
         changes = await json_body(request)
         settings = await asyncio.to_thread(context.settings.update, user, changes)
         return web.json_response({"settings": settings.to_json(), "defaults": DEFAULTS.to_json()})
+
+    @routes.get("/zerogen/models")
+    @_refusals
+    async def get_models(request: web.Request) -> web.Response:
+        user = request_user(request)
+        capability = request.rel_url.query.get("capability")
+        if capability not in CAPABILITIES:
+            return error(
+                400, "invalid_capability", f"capability is one of {', '.join(CAPABILITIES)}."
+            )
+        fresh = request.rel_url.query.get("fresh") == "1"
+        try:
+            listed = await context.models.list(user, capability, fresh=fresh)
+        except NotSignedIn as refusal:
+            return error(401, "not_signed_in", str(refusal))
+        except (
+            zerogen.ZeroGenError,
+            zerogen.ZeroGenConnectionError,
+            zerogen.LoginError,
+        ) as failure:
+            code, message = describe(failure)
+            return error(502, code, message)
+        return web.json_response(listed)
 
     @routes.post("/zerogen/signin/start")
     @_refusals

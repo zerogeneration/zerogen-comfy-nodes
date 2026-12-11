@@ -34,6 +34,35 @@ AUTH = "https://auth.zerogen.invalid"
 _KEY = re.compile(r"zg_(test|live)_[A-Za-z0-9_]{8,}")
 _CREATED_AT = "2026-12-01T00:00:00.000Z"
 
+
+def _model(model_id: str, name: str, capability: str, **extra: Any) -> dict[str, Any]:
+    return {
+        "id": model_id,
+        "name": name,
+        "capability": capability,
+        "operation": model_id.rsplit("/", 1)[1],
+        "status": "active",
+        "sunsetAt": None,
+        **extra,
+    }
+
+
+CATALOG = [
+    _model("stub/still-1/generate", "Still 1", "image"),
+    _model("stub/still-1/edit", "Still 1 Edit", "image"),
+    _model(
+        "stub/still-0/generate",
+        "Still 0",
+        "image",
+        status="deprecated",
+        sunsetAt="2027-01-31T00:00:00.000Z",
+    ),
+    _model("stub/motion-1/text-to-video", "Motion 1", "video"),
+    _model("stub/motion-1/image-to-video", "Motion 1 from an image", "video"),
+    _model("stub/voice-1/text-to-speech", "Voice 1", "speech"),
+]
+"""Invented models. The second organization can't run `stub/still-1/edit`."""
+
 Handler = Callable[["StubApi", httpx.Request], httpx.Response]
 
 
@@ -203,6 +232,32 @@ def _me(stub: StubApi, request: httpx.Request) -> httpx.Response:
     )
 
 
+def _models(stub: StubApi, request: httpx.Request) -> httpx.Response:
+    caller = stub._caller(request)
+    if isinstance(caller, httpx.Response):
+        return caller
+    organization = stub._organization(request, caller)
+    if isinstance(organization, httpx.Response):
+        return organization
+    query = request.url.params
+    try:
+        limit = int(query.get("limit", "20"))
+        start = int(query.get("cursor", "0"))
+    except ValueError:
+        return _error(400, "validation_failed", "limit and cursor are numbers in the stub.")
+    if not 1 <= limit <= 50:
+        return _error(400, "validation_failed", "limit is 1 to 50.")
+    models = [
+        m
+        for m in CATALOG
+        if query.get("capability") in (None, m["capability"])
+        and not (organization["id"] != "org_stub" and m["id"] == "stub/still-1/edit")
+    ]
+    page = models[start : start + limit]
+    more = start + limit < len(models)
+    return _json({"data": page, "nextCursor": str(start + limit) if more else None})
+
+
 # ---------------------------------------------------------------------- sign-in server
 def _protected_resource(stub: StubApi, request: httpx.Request) -> httpx.Response:
     return _json({"resource": apps.STUB, "authorization_servers": [AUTH]})
@@ -293,6 +348,7 @@ def _issue(stub: StubApi, grant: _Grant, *, for_api: bool) -> httpx.Response:
 # ---------------------------------------------------------------------- helpers
 _ROUTES: dict[tuple[str, str, str], Handler] = {
     ("GET", API.host, "/v1/me"): _me,
+    ("GET", API.host, "/v1/models"): _models,
     ("GET", API.host, "/.well-known/oauth-protected-resource/v1"): _protected_resource,
     ("GET", "auth.zerogen.invalid", "/.well-known/oauth-authorization-server"): (
         _authorization_server

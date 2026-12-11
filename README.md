@@ -37,6 +37,15 @@ ComfyUI has no sign-in of its own, so anyone who can reach it can run models on
 your account. The account dialog warns when ComfyUI listens beyond this
 machine, allows cross-site requests, or is reached over the network.
 
+## Picking a model
+
+Run nodes take a model ID, such as `openai/gpt-image-2/generate`. **Pick
+model…** on the node searches the models your organization can run; you can
+also type or wire an ID. A workflow keeps its model ID even where the
+organization can't run that model; the node then fails when it runs and says
+so. The list is cached for ten minutes; **Refresh** in the picker reads it
+again.
+
 ## Settings
 
 Open **ZeroGen: Settings**, or **Settings…** in the account dialog. Each

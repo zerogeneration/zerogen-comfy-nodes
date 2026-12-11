@@ -16,7 +16,7 @@ import logging
 import secrets
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -116,6 +116,8 @@ class Account:
         self._sign_ins: dict[str, _SignIn] = {}
         self._summaries: dict[str, tuple[float, dict[str, Any]]] = {}
         self._lock = threading.Lock()
+        self.on_change: list[Callable[[str], None]] = []
+        """Called with the user whenever their credential or organization changes."""
 
     # ------------------------------------------------------------------ what the dialog shows
     async def summary(self, user: str, *, fresh: bool = False) -> dict[str, Any]:
@@ -168,8 +170,10 @@ class Account:
             return []
         return _describe_me(me)["organizations"]
 
-    def forget_summary(self, user: str) -> None:
+    def changed(self, user: str) -> None:
         self._summaries.pop(user, None)
+        for listener in self.on_change:
+            listener(user)
 
     # ------------------------------------------------------------------ Sign in with ZeroGen
     def start_sign_in(self, user: str, *, test: bool) -> dict[str, Any]:
@@ -247,8 +251,8 @@ class Account:
             # One credential per user: a fresh sign-in replaces a pasted key and its organization.
             self.credentials.forget_api_key(session.user)
             self.credentials.set_organization(session.user, None)
-            self._summaries.pop(session.user, None)
             session.state = "signed_in"
+        self.changed(session.user)
         log.info("Signed in to ZeroGen.")
 
     def sign_in_status(self, sign_in_id: str, user: str) -> dict[str, Any]:
@@ -298,7 +302,7 @@ class Account:
         await asyncio.to_thread(self._end_sign_in, user)
         await asyncio.to_thread(self.credentials.store_api_key, user, key)
         await asyncio.to_thread(self.credentials.set_organization, user, None)
-        self.forget_summary(user)
+        self.changed(user)
         return await self.summary(user, fresh=True)
 
     async def sign_out(self, user: str) -> dict[str, Any]:
@@ -306,7 +310,7 @@ class Account:
         sign-in server didn't confirm, after forgetting it anyway."""
         await asyncio.to_thread(self.credentials.forget_api_key, user)
         await asyncio.to_thread(self.credentials.set_organization, user, None)
-        self.forget_summary(user)
+        self.changed(user)
         warning = await asyncio.to_thread(self._end_sign_in, user)
         summary = await self.summary(user, fresh=True)
         return {**summary, "warning": warning} if warning else summary
@@ -339,7 +343,7 @@ class Account:
         if organization not in {o["id"] for o in summary.get("organizations", [])}:
             raise AccountError(400, "invalid_organization", "This sign-in can't act there.")
         await asyncio.to_thread(self.credentials.set_organization, user, organization)
-        self.forget_summary(user)
+        self.changed(user)
         return await self.summary(user, fresh=True)
 
 

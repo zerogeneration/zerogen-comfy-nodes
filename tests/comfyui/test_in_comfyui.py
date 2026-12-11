@@ -200,3 +200,32 @@ def test_a_user_without_a_credential_is_told_to_sign_in(comfy: Comfy) -> None:
     entry = _run(comfy, carol, _probes("only"))
     assert entry["status"]["status_str"] == "error"
     assert "Not signed in to ZeroGen" in str(entry["status"]["messages"])
+
+
+def test_a_model_id_is_a_string_the_picker_fills(comfy: Comfy) -> None:
+    dave = _new_user(comfy, "dave")
+    with comfy.http(dave) as http:
+        info = http.get("/object_info/ZeroGenTest_Model").json()["ZeroGenTest_Model"]
+        kind, options = info["input"]["required"]["model_id"]
+        assert kind == "STRING" and options["zerogen_model_picker"] == "image"
+        assert http.get("/zerogen/models", params={"capability": "image"}).status_code == 401
+        http.post("/zerogen/key", json={"api_key": TEST_KEY}).raise_for_status()
+        listed = http.get("/zerogen/models", params={"capability": "image"}).json()
+        assert "stub/still-1/generate" in [m["id"] for m in listed["models"]]
+        # A malformed ID is refused before anything runs...
+        refused = http.post(
+            "/prompt",
+            json={
+                "prompt": {
+                    "1": {"class_type": "ZeroGenTest_Model", "inputs": {"model_id": "a model"}}
+                }
+            },
+        )
+        assert refused.status_code == 400 and "isn't a ZeroGen model ID" in refused.text
+    # ...while any well-formed one, even one the catalog doesn't list, is kept and runs.
+    unlisted = "someone/unlisted-model/generate"
+    entry = _run(
+        comfy, dave, {"1": {"class_type": "ZeroGenTest_Model", "inputs": {"model_id": unlisted}}}
+    )
+    assert entry["status"]["status_str"] == "success", entry["status"]
+    assert entry["outputs"]["1"]["zerogen_model"] == [unlisted]

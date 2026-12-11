@@ -32,6 +32,7 @@ from .backend import Backend, from_environment
 from .clients import ClientFactory, PromptClients
 from .credentials import CredentialStore, UnknownUser
 from .exposure import request_warnings, server_warnings
+from .models import ModelCatalog
 from .routes import RouteContext, add_routes
 from .settings import SettingsStore
 
@@ -55,6 +56,8 @@ class Pack:
         self.prompt_clients = PromptClients(self.clients)
         self.account = Account(backend, self.credentials, self.clients)
         self.settings = SettingsStore(self.credentials)
+        self.models = ModelCatalog(self.clients)
+        self.account.on_change.append(self.models.forget)
 
 
 _PACK: Pack | None = None
@@ -81,6 +84,7 @@ def setup() -> Pack:
     context = RouteContext(
         account=_PACK.account,
         settings=_PACK.settings,
+        models=_PACK.models,
         request_user=request_user,
         warnings=lambda request: started + request_warnings(request.host, request.remote),
     )

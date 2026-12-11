@@ -1,5 +1,6 @@
 """A test-only ComfyUI pack that reaches into ZeroGen Nodes from inside a running prompt: which
-ComfyUI user queued it, and the prompt's shared ZeroGen client. CI loads it beside the pack."""
+ComfyUI user queued it, the prompt's shared ZeroGen client, and a model ID input as the run nodes
+declare it. CI loads it beside the pack."""
 
 from __future__ import annotations
 
@@ -9,11 +10,15 @@ import sys
 from comfy_api.latest import ComfyExtension, io
 
 
-def _host():
-    for name, module in sys.modules.items():
-        if name.endswith(".zerogen_comfy_nodes.host"):
+def _pack_module(name: str):
+    for loaded, module in list(sys.modules.items()):
+        if loaded.endswith(f".zerogen_comfy_nodes.{name}"):
             return module
     raise RuntimeError("ZeroGen Nodes isn't loaded")
+
+
+def _host():
+    return _pack_module("host")
 
 
 class ZeroGenProbe(io.ComfyNode):
@@ -45,9 +50,33 @@ class ZeroGenProbe(io.ComfyNode):
         return io.NodeOutput(ui={"zerogen_probe": [report]})
 
 
+class ZeroGenModelProbe(io.ComfyNode):
+    """A model ID input as the run nodes declare it: a string the pack's picker fills."""
+
+    @classmethod
+    def define_schema(cls) -> io.Schema:
+        models = _pack_module("models")
+        return io.Schema(
+            node_id="ZeroGenTest_Model",
+            category="ZeroGen/testing",
+            inputs=[io.String.Input("model_id", extra_dict={models.PICKER: "image"})],
+            outputs=[],
+            is_output_node=True,
+            not_idempotent=True,
+        )
+
+    @classmethod
+    def validate_inputs(cls, model_id: str) -> bool | str:
+        return _pack_module("models").check_model_id(model_id)
+
+    @classmethod
+    def execute(cls, model_id: str) -> io.NodeOutput:
+        return io.NodeOutput(ui={"zerogen_model": [model_id]})
+
+
 class ProbeExtension(ComfyExtension):
     async def get_node_list(self):
-        return [ZeroGenProbe]
+        return [ZeroGenProbe, ZeroGenModelProbe]
 
 
 async def comfy_entrypoint() -> ComfyExtension:
