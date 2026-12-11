@@ -404,6 +404,192 @@ function valuesInOrder(node, values) {
   return values.filter((_, i) => widgets[i]?.serialize !== false);
 }
 
+// The project and folder pickers fill STRING widgets too (library.py): project holds a project ID,
+// shown by name on the button beside it, and folder holds a path, made when the node runs.
+const PROJECT_PICKER = "zerogen_project_picker"; // library.PROJECT_PICKER
+const FOLDER_PICKER = "zerogen_folder_picker"; // library.FOLDER_PICKER: names the node's project input
+const MAX_ROWS = 200; // rows drawn at once; searching narrows a long list
+const PROJECTS_MS = 60000; // how long the names on nodes go before asking again (the server caches)
+
+let projectList = null;
+let projectsAt = 0;
+function loadProjects(fresh = false) {
+  if (fresh || !projectList || Date.now() - projectsAt > PROJECTS_MS) {
+    projectsAt = Date.now();
+    projectList = call(`/zerogen/projects${fresh ? "?fresh=1" : ""}`).then((r) => r.projects);
+    projectList.catch(() => {});
+  }
+  return projectList;
+}
+
+function pickerList(label) {
+  return h("div", { class: "zg-list", role: "listbox", "aria-label": label }, h("div", { class: "zg-muted" }, "Reading your Library…"));
+}
+
+function pickerFailed(list, e) {
+  list.replaceChildren(h("div", { class: "zg-card zg-error" }, e.message));
+  if (e.code === "not_signed_in") list.append(h("div", {}, h("button", { class: "zg-btn", onclick: () => openAccount() }, "Open the ZeroGen account")));
+}
+
+function setValue(node, widget, value) {
+  widget.value = value;
+  widget.callback?.(value);
+  node.setDirtyCanvas?.(true, true);
+  refreshLabels();
+}
+
+async function openProjectPicker(node, widget, fresh = false) {
+  open?.close();
+  const dialog = (open = modal("Pick a ZeroGen project", { wide: true }));
+  dialog.onClose.push(() => { open = null; });
+  const search = h("input", { class: "zg-input", placeholder: "Search by name or ID", "aria-label": "Search projects", spellcheck: "false" });
+  const list = pickerList("Projects");
+  const note = h("div", { class: "zg-muted" });
+  const refresh = h("button", { class: "zg-btn", onclick: () => openProjectPicker(node, widget, true) }, "Refresh");
+  dialog.body.replaceChildren(h("div", { class: "zg-row" }, search), list, h("div", { class: "zg-row" }, note, refresh));
+  search.focus();
+  let projects;
+  try { projects = await loadProjects(fresh); } catch (e) { return pickerFailed(list, e); }
+  const choose = (id) => { setValue(node, widget, id); dialog.close(); };
+  const current = String(widget.value ?? "").trim();
+  const item = (selected, onclick, ...kids) => h("button", { class: `zg-item${selected ? " sel" : ""}`, role: "option", "aria-selected": selected ? "true" : "false", onclick }, ...kids);
+  let rows = [];
+  const draw = () => {
+    const q = search.value.trim().toLowerCase();
+    rows = projects.filter((p) => !q || `${p.name} ${p.slug} ${p.id}`.toLowerCase().includes(q));
+    const shown = rows.slice(0, MAX_ROWS);
+    list.replaceChildren(
+      q ? null : item(!current, () => choose(""), h("b", {}, "Default project"), h("span", {}), h("span", { class: "zg-muted" }, "Your ZeroGen setting's project, else the organization's default"), h("span", {})),
+      ...shown.map((p) => item(p.id === current, () => choose(p.id),
+        h("b", {}, p.name),
+        h("span", { class: "zg-tag" }, p.sandbox ? "Test sandbox" : p.default ? "Organization default" : ""),
+        h("code", {}, p.id),
+        h("span", {}))));
+    if (q && !rows.length) list.replaceChildren(h("div", { class: "zg-muted" }, "No project matches."));
+    const more = rows.length > shown.length ? ` Showing ${shown.length}; search to narrow.` : "";
+    const saved = current && !projects.some((p) => p.id === current) ? ` This node's ${current} isn't in your list; it runs only if you can use it.` : "";
+    note.textContent = `${rows.length} of ${projects.length} projects.${more}${saved}`;
+  };
+  search.addEventListener("input", draw);
+  search.addEventListener("keydown", (e) => { if (e.key === "Enter" && rows.length) choose(rows[0].id); });
+  draw();
+}
+
+function cleanPath(text) {
+  const names = text.split("/").map((n) => n.trim());
+  return names.every(Boolean) ? names.join("/") : null;
+}
+
+async function openFolderPicker(node, widget, projectName) {
+  open?.close();
+  const dialog = (open = modal("Pick a folder", { wide: true }));
+  dialog.onClose.push(() => { open = null; });
+  const projectWidget = node.widgets?.find((w) => w.name === projectName);
+  const wired = node.inputs?.some((input) => input.name === projectName && input.link != null);
+  const project = wired ? "" : String(projectWidget?.value ?? "").trim();
+  const path = h("input", { class: "zg-input", placeholder: "Type a path such as SH010/stills, or pick a folder", "aria-label": "Folder path", spellcheck: "false", value: String(widget.value ?? "") });
+  const use = h("button", { class: "zg-btn primary" }, "Use this path");
+  const none = h("button", { class: "zg-btn", onclick: () => { setValue(node, widget, ""); dialog.close(); } }, "No folder");
+  const where = h("div", { class: "zg-muted" });
+  const list = pickerList("Folders");
+  const note = h("div", { class: "zg-muted" });
+  dialog.body.replaceChildren(where, h("div", { class: "zg-row" }, path, use), list, h("div", { class: "zg-row" }, note, none));
+  path.focus();
+  let answer;
+  try { answer = await call(`/zerogen/folders?project=${encodeURIComponent(project)}`); } catch (e) { return pickerFailed(list, e); }
+  if (answer.sandbox) {
+    where.textContent = "Your test sandbox has no folders, so test runs land in it unfiled.";
+    list.replaceChildren();
+    use.disabled = true;
+    return;
+  }
+  const folders = answer.folders;
+  where.textContent = `In ${answer.project.name}${wired ? " (the project input is wired, so this is the project a blank one would use)" : project ? "" : " (the node's project is blank)"}`;
+  const choose = (value) => {
+    const clean = cleanPath(value);
+    if (clean === null) { note.className = "zg-error"; note.textContent = "A path is folder names joined by /, with none blank."; return; }
+    setValue(node, widget, clean);
+    dialog.close();
+  };
+  use.onclick = () => choose(path.value);
+  const draw = () => {
+    const typed = path.value.trim();
+    const q = typed.toLowerCase();
+    const rows = folders.filter((f) => !q || f.path.toLowerCase().includes(q));
+    const shown = rows.slice(0, MAX_ROWS);
+    list.replaceChildren(...shown.map((f) => h("button", { class: `zg-item${f.path === widget.value ? " sel" : ""}`, role: "option", "aria-selected": f.path === widget.value ? "true" : "false", onclick: () => choose(f.path) },
+      h("b", {}, f.path), h("span", {}))));
+    if (!rows.length) list.replaceChildren(h("div", { class: "zg-muted" }, folders.length ? "No folder matches." : "This project has no folders yet."));
+    const exists = folders.some((f) => f.path === cleanPath(typed));
+    use.textContent = !typed ? "Use this path" : exists ? "Use this folder" : "Use this path (made when the node runs)";
+    use.disabled = !typed;
+    const more = rows.length > shown.length ? ` Showing ${shown.length}; type to narrow.` : "";
+    const unnamed = answer.unnamed ? ` ${answer.unnamed} with / in a name can't be picked by path.` : "";
+    note.className = "zg-muted";
+    note.textContent = `${rows.length} of ${folders.length} folders.${more}${unnamed}`;
+  };
+  path.addEventListener("input", draw);
+  path.addEventListener("keydown", (e) => { if (e.key === "Enter" && path.value.trim()) choose(path.value); });
+  draw();
+}
+
+const labelled = new Set();
+
+function addLibraryPickers(nodeType, nodeData) {
+  const inputs = { ...nodeData.input?.required, ...nodeData.input?.optional };
+  const projects = Object.entries(inputs).filter(([, spec]) => spec?.[1]?.[PROJECT_PICKER]).map(([name]) => name);
+  const folders = Object.entries(inputs).filter(([, spec]) => spec?.[1]?.[FOLDER_PICKER]).map(([name, spec]) => [name, spec[1][FOLDER_PICKER]]);
+  if (!projects.length && !folders.length) return;
+  const created = nodeType.prototype.onNodeCreated;
+  const removed = nodeType.prototype.onRemoved;
+  nodeType.prototype.onNodeCreated = function () {
+    const result = created?.apply(this, arguments);
+    const place = (widget, label, onClick) => {
+      // Neither in the workflow (serialize) nor in the API prompt (options.serialize).
+      const button = this.addWidget("button", label, null, onClick, { serialize: false });
+      button.serialize = false;
+      this.widgets.splice(this.widgets.indexOf(button), 1);
+      this.widgets.splice(this.widgets.indexOf(widget) + 1, 0, button);
+      return button;
+    };
+    this.zerogenProjects = [];
+    for (const name of projects) {
+      const widget = this.widgets?.find((w) => w.name === name);
+      if (!widget) continue;
+      const button = place(widget, "Pick project…", () => openProjectPicker(this, widget));
+      this.zerogenProjects.push({ widget, button });
+    }
+    for (const [name, projectName] of folders) {
+      const widget = this.widgets?.find((w) => w.name === name);
+      if (widget) place(widget, "Pick folder…", () => openFolderPicker(this, widget, projectName));
+    }
+    labelled.add(this);
+    return result;
+  };
+  nodeType.prototype.onRemoved = function () {
+    labelled.delete(this);
+    return removed?.apply(this, arguments);
+  };
+}
+
+// The project button names the node's project, so nobody reads IDs.
+async function refreshLabels() {
+  const pairs = [...labelled].flatMap((node) => (node.zerogenProjects ?? []).map((pair) => [node, pair]));
+  if (!pairs.length) return;
+  let projects = null;
+  if (pairs.some(([, { widget }]) => String(widget.value ?? "").trim())) {
+    try { projects = await loadProjects(); } catch { projects = null; }
+  }
+  for (const [node, { widget, button }] of pairs) {
+    const id = String(widget.value ?? "").trim();
+    const found = projects?.find((p) => p.id === id);
+    const label = !id ? "Project: default (pick…)" : found ? `Project: ${found.name} (pick…)` : "Pick project…";
+    if (button.label !== label) { button.label = label; node.setDirtyCanvas?.(true, true); }
+  }
+}
+
+setInterval(refreshLabels, 1000);
+
 // The quote line on run nodes (design section 6): what the node's values would cost, asked
 // 1.5 s after the last change. While and after a run it says what the run is doing instead (the
 // node's progress text, which the classic canvas doesn't draw), until a value changes. The server caches quotes by the request's hash, and turns
@@ -523,6 +709,7 @@ app.registerExtension({
   async beforeRegisterNodeDef(nodeType, nodeData) {
     if (nodeData.category?.startsWith("ZeroGen")) keepWidgetValuesInOrder(nodeType);
     addModelPickers(nodeType, nodeData);
+    addLibraryPickers(nodeType, nodeData);
     addQuoteLine(nodeType, nodeData);
   },
 });

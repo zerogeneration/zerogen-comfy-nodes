@@ -10,6 +10,7 @@ import torch
 from comfy_api.latest import io, ui
 
 from . import host
+from .library import FOLDER_PICKER, PROJECT_PICKER
 from .models import PICKER
 from .run_node import MAX_COUNT, RunValues, check_values, run_image
 
@@ -82,12 +83,22 @@ class ZeroGenImage(io.ComfyNode):
                     tooltip='Other request fields as JSON, such as {"parameters": {"steps": 4}}.',
                 ),
                 io.String.Input(
-                    "project", default="", tooltip="A project ID; blank uses your ZeroGen setting."
+                    "project",
+                    default="",
+                    tooltip=(
+                        "A project ID; Pick project… lists yours. Blank uses your ZeroGen "
+                        "setting, else your organization's default project."
+                    ),
+                    extra_dict={PROJECT_PICKER: True},
                 ),
                 io.String.Input(
                     "folder",
                     default="",
-                    tooltip="A folder path in the project, such as SH010/stills, made if needed.",
+                    tooltip=(
+                        "A folder path in the project, such as SH010/stills, made if needed; "
+                        "Pick folder… lists the project's folders. Blank files nothing."
+                    ),
+                    extra_dict={FOLDER_PICKER: "project"},
                 ),
             ],
             outputs=[

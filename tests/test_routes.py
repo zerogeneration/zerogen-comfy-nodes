@@ -14,6 +14,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from tests.support import TEST_KEY
 from zerogen_comfy_nodes.account import Account
 from zerogen_comfy_nodes.credentials import UnknownUser
+from zerogen_comfy_nodes.library import LibraryPickers
 from zerogen_comfy_nodes.models import ModelCatalog
 from zerogen_comfy_nodes.quotes import QuoteBook
 from zerogen_comfy_nodes.routes import RouteContext, add_routes
@@ -38,6 +39,7 @@ def serve(account: Account, scenario: Scenario) -> None:
             settings=SettingsStore(account.credentials),
             models=ModelCatalog(account.factory),
             quotes=QuoteBook(account.factory),
+            library=LibraryPickers(account.factory),
             request_user=request_user,
             warnings=lambda request: ["a warning"],
         )
@@ -202,5 +204,28 @@ def test_a_test_credential_quotes_nothing_charged(account: Account) -> None:
         image = {"capability": "image", "model_id": "stub/still-1/generate", "prompt": "a"}
         quoted = await body(await client.post("/zerogen/quote", json=image))
         assert quoted["text"] == "Test: no charge" and quoted["over_cap"] is False
+
+    serve(account, scenario)
+
+
+def test_the_project_and_folder_pickers(account: Account, stub: StubApi) -> None:
+    async def scenario(client: TestClient) -> None:
+        refused = await client.get("/zerogen/projects")
+        assert refused.status == 401 and (await body(refused))["error"]["code"] == "not_signed_in"
+        await client.post("/zerogen/key", json={"api_key": LIVE_KEY})
+        projects = (await body(await client.get("/zerogen/projects")))["projects"]
+        assert [p["id"] for p in projects] == ["proj_default", "proj_other"]
+        async with account.factory.session("default") as zerogen:
+            await zerogen.folders.ensure_path("proj_other", "SH010/anim")
+        blank = await body(await client.get("/zerogen/folders?project="))
+        assert blank["project"]["id"] == "proj_default" and blank["folders"] == []
+        # A blank project is the settings' default, as on a node.
+        await client.post("/zerogen/settings", json={"project": "proj_other"})
+        blank = await body(await client.get("/zerogen/folders"))
+        assert [f["path"] for f in blank["folders"]] == ["SH010", "SH010/anim"]
+        named = await body(await client.get("/zerogen/folders?project=proj_default"))
+        assert named["project"]["name"] == "Default"
+        missing = await client.get("/zerogen/folders?project=proj_nope")
+        assert missing.status == 502 and (await body(missing))["error"]["code"] == "not_found"
 
     serve(account, scenario)

@@ -108,6 +108,8 @@ class StubApi:
     run_seconds: float = 0.0
     """How long a run takes, unless the request's test.delaySeconds says otherwise."""
     run_cap: dict[str, int] = field(default_factory=lambda: {"test": 4, "live": 10})
+    extra_projects: int = 0
+    """More projects a live credential lists, after the stub's own, for pickers at scale."""
     """Runs in progress an organization may have, by mode, as the API's limits."""
     retry_after: int = 1
     cancel_finds: Literal["running", "ended", "unstoppable"] = "running"
@@ -131,6 +133,14 @@ class StubApi:
         self.folders: dict[str, dict[str, Any]] = {}
         self.assets: dict[str, _Asset] = {}
         self.uploads: dict[str, _Upload] = {}
+        self.projects = dict(_PROJECTS)
+        for number in range(1, self.extra_projects + 1):
+            self.projects[f"proj_extra{number:04d}"] = {
+                "name": f"Show {number:04d}",
+                "slug": f"show-{number:04d}",
+                "default": False,
+                "apiSandbox": False,
+            }
 
     # ------------------------------------------------------------------ transport
     def transport(self) -> httpx.MockTransport:
@@ -871,14 +881,16 @@ _PROJECTS = {
 _MEDIA = re.compile(r"(image|video|audio)/[a-z0-9.+-]+")
 
 
-def _projects_for(caller: dict[str, Any]) -> list[str]:
-    return ["proj_sandbox"] if caller["mode"] == "test" else ["proj_default", "proj_other"]
+def _projects_for(stub: StubApi, caller: dict[str, Any]) -> list[str]:
+    if caller["mode"] == "test":
+        return ["proj_sandbox"]
+    return [p for p, project in stub.projects.items() if not project["apiSandbox"]]
 
 
-def _project_json(project_id: str) -> dict[str, Any]:
+def _project_json(stub: StubApi, project_id: str) -> dict[str, Any]:
     return {
         "id": project_id,
-        **_PROJECTS[project_id],
+        **stub.projects[project_id],
         "createdAt": _CREATED_AT,
         "attachments": None,
     }
@@ -935,15 +947,65 @@ def _projects(stub: StubApi, request: httpx.Request) -> httpx.Response:
     if isinstance(who, httpx.Response):
         return who
     caller, _ = who
-    return _json({"data": [_project_json(p) for p in _projects_for(caller)], "nextCursor": None})
+    page = _page(request, _projects_for(stub, caller))
+    if isinstance(page, httpx.Response):
+        return page
+    items, cursor = page
+    return _json({"data": [_project_json(stub, p) for p in items], "nextCursor": cursor})
+
+
+def _page(
+    request: httpx.Request, items: list[Any]
+) -> tuple[list[Any], str | None] | httpx.Response:
+    """A page of `items` by the request's limit (at most 100, default 50) and numeric cursor."""
+    try:
+        limit = int(request.url.params.get("limit", "50"))
+        start = int(request.url.params.get("cursor", "0"))
+    except ValueError:
+        return _error(400, "validation_failed", "limit and cursor are numbers in the stub.")
+    if not 1 <= limit <= 100:
+        return _error(400, "validation_failed", "limit is 1 to 100.", param="limit")
+    more = start + limit < len(items)
+    return items[start : start + limit], str(start + limit) if more else None
+
+
+def _get_project(stub: StubApi, request: httpx.Request) -> httpx.Response:
+    who = stub._who(request)
+    if isinstance(who, httpx.Response):
+        return who
+    caller, _ = who
+    project = request.url.path.rsplit("/", 1)[1]
+    if project not in _projects_for(stub, caller):
+        return _error(404, "not_found", "No such project.")
+    return _json(_project_json(stub, project))
+
+
+def _list_folders(stub: StubApi, request: httpx.Request) -> httpx.Response:
+    who = stub._who(request)
+    if isinstance(who, httpx.Response):
+        return who
+    caller, organization = who
+    project = request.url.params.get("projectId")
+    if project not in _projects_for(stub, caller):
+        return _error(404, "not_found", "No such project.", param="projectId")
+    folders = [
+        _folder_json(f)
+        for f in stub.folders.values()
+        if f["projectId"] == project and f["organization"] == organization
+    ]
+    page = _page(request, folders)
+    if isinstance(page, httpx.Response):
+        return page
+    items, cursor = page
+    return _json({"data": items, "nextCursor": cursor})
 
 
 def _project_for(
-    caller: dict[str, Any], project_id: Any, param: str = "projectId"
+    stub: StubApi, caller: dict[str, Any], project_id: Any, param: str = "projectId"
 ) -> str | httpx.Response:
     if project_id is None:
-        return _projects_for(caller)[0]
-    if project_id not in _projects_for(caller):
+        return _projects_for(stub, caller)[0]
+    if project_id not in _projects_for(stub, caller):
         return _error(404, "not_found", "No such project.", param=param)
     return project_id
 
@@ -954,10 +1016,10 @@ def _create_folder(stub: StubApi, request: httpx.Request) -> httpx.Response:
         return who
     caller, organization = who
     body = json.loads(request.content or b"{}")
-    project = _project_for(caller, body.get("projectId"))
+    project = _project_for(stub, caller, body.get("projectId"))
     if isinstance(project, httpx.Response):
         return project
-    if _PROJECTS[project]["apiSandbox"]:
+    if stub.projects[project]["apiSandbox"]:
         return _error(
             403,
             "permission_denied",
@@ -1000,7 +1062,7 @@ def _create_upload(stub: StubApi, request: httpx.Request) -> httpx.Response:
         return who
     caller, organization = who
     body = json.loads(request.content or b"{}")
-    project = _project_for(caller, body.get("projectId"))
+    project = _project_for(stub, caller, body.get("projectId"))
     if isinstance(project, httpx.Response):
         return project
     sha, size, mime = body.get("sha256"), body.get("sizeBytes"), body.get("mimeType")
@@ -1102,6 +1164,7 @@ _ROUTES: dict[tuple[str, str, str], Handler] = {
     ("GET", API.host, "/v1/models"): _models,
     ("POST", API.host, "/v1/runs"): _create_run,
     ("GET", API.host, "/v1/projects"): _projects,
+    ("GET", API.host, "/v1/folders"): _list_folders,
     ("POST", API.host, "/v1/folders"): _create_folder,
     ("POST", API.host, "/v1/uploads"): _create_upload,
     ("POST", API.host, "/v1/runs/quote"): _quote_run,
@@ -1120,6 +1183,7 @@ _PATTERNS: dict[tuple[str, re.Pattern[str]], Handler] = {
     ("POST", re.compile(r"/v1/runs/run_[0-9a-f]+/cancel")): _cancel_run,
     ("POST", re.compile(r"/v1/uploads/upl_[0-9a-f]+/complete")): _complete_upload,
     ("GET", re.compile(r"/v1/models/[a-z0-9][a-z0-9._/-]*")): _model_detail,
+    ("GET", re.compile(r"/v1/projects/proj_[a-z0-9_]+")): _get_project,
     ("GET", re.compile(r"/v1/assets/asset_[0-9a-f_]+/download")): _asset_download,
 }
 

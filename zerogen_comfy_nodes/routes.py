@@ -20,6 +20,7 @@ from .account import Account, AccountError, describe
 from .body import InvalidRequest
 from .clients import NotSignedIn
 from .credentials import UnknownUser
+from .library import LibraryPickers
 from .models import CAPABILITIES, ModelCatalog
 from .quotes import QuoteBook, values_from_json
 from .settings import CAPABILITIES as RUN_CAPABILITIES
@@ -34,6 +35,7 @@ class RouteContext:
     settings: SettingsStore
     models: ModelCatalog
     quotes: QuoteBook
+    library: LibraryPickers
     request_user: Callable[[web.Request], str]
     """The ComfyUI user a request comes from; raises `UnknownUser`."""
     warnings: Callable[[web.Request], list[str]]
@@ -134,6 +136,27 @@ def add_routes(routes: web.RouteTableDef, context: RouteContext) -> None:
             )
         fresh = request.rel_url.query.get("fresh") == "1"
         return web.json_response(await context.models.list(user, capability, fresh=fresh))
+
+    @routes.get("/zerogen/projects")
+    @_refusals
+    async def get_projects(request: web.Request) -> web.Response:
+        fresh = request.rel_url.query.get("fresh") == "1"
+        return web.json_response(await context.library.projects(request_user(request), fresh=fresh))
+
+    @routes.get("/zerogen/folders")
+    @_refusals
+    async def get_folders(request: web.Request) -> web.Response:
+        """The folders of `project`, or, when it's blank, of the project a node with a blank
+        project runs in: the settings' default, else the organization's."""
+        user = request_user(request)
+        project = request.rel_url.query.get("project", "").strip()
+        if not project:
+            project = (await asyncio.to_thread(context.settings.load, user)).project or ""
+        try:
+            folders = await context.library.folders(user, project or None)
+        except LookupError as missing:
+            return error(404, "not_found", str(missing))
+        return web.json_response(folders)
 
     @routes.post("/zerogen/quote")
     @_refusals

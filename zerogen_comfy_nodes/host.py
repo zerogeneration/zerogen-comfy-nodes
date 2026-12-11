@@ -37,6 +37,7 @@ from .credentials import CredentialStore, UnknownUser
 from .engine import NodeSession, Progress, Watcher
 from .exposure import request_warnings, server_warnings
 from .journal import Journal
+from .library import LibraryPickers
 from .models import ModelCatalog
 from .quotes import QuoteBook
 from .routes import RouteContext, add_routes
@@ -64,7 +65,8 @@ class Pack:
         self.settings = SettingsStore(self.credentials)
         self.models = ModelCatalog(self.clients)
         self.quotes = QuoteBook(self.clients)
-        self.account.on_change += [self.models.forget, self.quotes.forget]
+        self.library = LibraryPickers(self.clients)
+        self.account.on_change += [self.models.forget, self.quotes.forget, self.library.forget]
 
 
 _PACK: Pack | None = None
@@ -93,6 +95,7 @@ def setup() -> Pack:
         settings=_PACK.settings,
         models=_PACK.models,
         quotes=_PACK.quotes,
+        library=_PACK.library,
         request_user=request_user,
         warnings=lambda request: started + request_warnings(request.host, request.remote),
     )

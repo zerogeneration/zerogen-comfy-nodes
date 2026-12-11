@@ -10,12 +10,10 @@ own error, rather than when the workflow loads.
 
 from __future__ import annotations
 
-import asyncio
 import re
-import threading
-import time
 from typing import Any, Literal
 
+from .catalog import UserCache
 from .clients import ClientFactory
 
 Capability = Literal["image", "video", "speech"]
@@ -55,57 +53,20 @@ def _describe(model: Any) -> dict[str, Any]:
 
 
 class ModelCatalog:
-    """Each ComfyUI user's catalog, by capability, cached for ten minutes. A user's entries are
-    dropped when their credential or organization changes."""
+    """Each ComfyUI user's catalog, by capability, cached for ten minutes."""
 
     def __init__(self, factory: ClientFactory) -> None:
         self.factory = factory
-        self._cache: dict[tuple[str, str], tuple[float, list[dict[str, Any]]]] = {}
-        self._loading: dict[tuple[str, str], asyncio.Task[list[dict[str, Any]]]] = {}
-        self._generation: dict[str, int] = {}
-        self._lock = threading.Lock()  # forget() also runs on the sign-in thread
+        self._cache: UserCache[list[dict[str, Any]]] = UserCache(self._load, CACHE_SECONDS)
 
     async def list(self, user: str, capability: Capability, *, fresh: bool = False) -> dict:
-        key = (user, capability)
-        with self._lock:
-            cached = self._cache.get(key)
-            if cached is not None and not fresh and time.time() - cached[0] < CACHE_SECONDS:
-                return {"models": cached[1], "fetched_at": cached[0]}
-            task = self._loading.get(key)
-            if task is None or fresh:
-                task = asyncio.ensure_future(self._load(user, capability))
-                self._loading[key] = task
-                task.add_done_callback(lambda done: self._done(key, done))
-        models = await asyncio.shield(task)
-        with self._lock:
-            cached = self._cache.get(key) or (time.time(), models)
-        return {"models": cached[1], "fetched_at": cached[0]}
+        fetched_at, models = await self._cache.get(user, capability, fresh=fresh)
+        return {"models": models, "fetched_at": fetched_at}
 
-    async def _load(self, user: str, capability: Capability) -> list[dict[str, Any]]:
-        with self._lock:
-            generation = self._generation.get(user, 0)
+    async def _load(self, user: str, capability: str) -> list[dict[str, Any]]:
         async with self.factory.session(user) as client:
             listed = client.models.list(capability=capability, limit=PAGE_SIZE)
-            models = [_describe(model) async for model in listed]
-        with self._lock:
-            # Only the latest load for the key keeps its result: not one from before the
-            # credential changed, nor one a Refresh replaced.
-            latest = self._loading.get((user, capability)) is asyncio.current_task()
-            if latest and self._generation.get(user, 0) == generation:
-                self._cache[(user, capability)] = (time.time(), models)
-        return models
-
-    def _done(self, key: tuple[str, str], task: asyncio.Task) -> None:
-        with self._lock:
-            if self._loading.get(key) is task:
-                del self._loading[key]
-        if not task.cancelled():
-            task.exception()  # retrieved here; the awaiting request reports it
+            return [_describe(model) async for model in listed]
 
     def forget(self, user: str) -> None:
-        with self._lock:
-            self._generation[user] = self._generation.get(user, 0) + 1
-            for key in [k for k in self._cache if k[0] == user]:
-                del self._cache[key]
-            for key in [k for k in self._loading if k[0] == user]:
-                del self._loading[key]  # a later request starts again with the new credential
+        self._cache.forget(user)
