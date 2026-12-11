@@ -319,6 +319,7 @@ def test_the_image_node_is_defined_with_its_sockets(comfy: Comfy) -> None:
     required = node["input"]["required"]
     assert required["model_id"][1]["zerogen_model_picker"] == "image"
     assert required["variation"][1]["control_after_generate"] == "increment"
+    assert "max_cost_usd" not in required  # the cap is the image setting
     assert "auth_token_comfy_org" not in str(node["input"])  # never given Comfy credentials
 
 
@@ -331,7 +332,6 @@ def _image(model: str, prompt: str, **extra: Any) -> dict[str, Any]:
         "count": 1,
         "variation": 0,
         "settings": "",
-        "max_cost_usd": 0.0,
         "project": "",
         "folder": "",
     }

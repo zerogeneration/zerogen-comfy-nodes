@@ -293,8 +293,8 @@ async function openSettings() {
   };
   dialog.body.replaceChildren(
     h("div", { class: "zg-form" },
-      ...row("Image cap, USD", "cap_usd.image", `Default $${defaults.cap_usd.image.toFixed(2)} per run. A node's own cap wins.`),
-      ...row("Video cap, USD", "cap_usd.video", `Default $${defaults.cap_usd.video.toFixed(2)} per run.`),
+      ...row("Image cap, USD", "cap_usd.image", `Default $${defaults.cap_usd.image.toFixed(2)} per run. Every ZeroGen Image run is capped by this.`),
+      ...row("Video cap, USD", "cap_usd.video", `Default $${defaults.cap_usd.video.toFixed(2)} per run. Every ZeroGen Video run is capped by this.`),
       ...row("ComfyUI's Cancel", "on_cancel", "Outputs a provider already finished are kept and charged either way."),
       ...row("Default project ID", "project", "Where results go when a node names none, such as from scripts."),
       ...row("Default folder ID", "folder", null),
@@ -406,9 +406,10 @@ function valuesInOrder(node, values) {
 
 // The quote line on run nodes (design section 6): what the node's values would cost, asked
 // 1.5 s after the last change. While and after a run it says what the run is doing instead (the
-// node's progress text, which the classic canvas doesn't draw), until a value changes. The server caches quotes by the request's hash. A run node is one
-// with a model picker and a cost cap.
-const QUOTE_VALUES = ["model_id", "prompt", "aspect_ratio", "resolution", "count", "settings", "max_cost_usd"];
+// node's progress text, which the classic canvas doesn't draw), until a value changes. The server caches quotes by the request's hash, and turns
+// the line red over the user's cap for the node's capability. A run node is one with a model picker and a settings value; a value it doesn't have
+// is left out.
+const QUOTE_VALUES = ["model_id", "prompt", "aspect_ratio", "resolution", "count", "settings"];
 const QUOTE_ROLES = ["source", "reference", "mask", "start_frame", "end_frame"];
 const QUOTE_DELAY_MS = 1500;
 const quoted = new Set();
@@ -416,7 +417,7 @@ const quoted = new Set();
 function addQuoteLine(nodeType, nodeData) {
   const inputs = { ...nodeData.input?.required, ...nodeData.input?.optional };
   const capability = inputs.model_id?.[1]?.[PICKER];
-  if (!capability || !inputs.max_cost_usd) return;
+  if (!capability || !inputs.settings) return;
   const created = nodeType.prototype.onNodeCreated;
   const removed = nodeType.prototype.onRemoved;
   nodeType.prototype.onNodeCreated = function () {
@@ -456,8 +457,8 @@ function quoteValues(node) {
   for (const name of QUOTE_VALUES) {
     const widget = node.widgets?.find((w) => w.name === name);
     const wired = node.inputs?.some((input) => input.name === name && input.link != null);
-    if (!widget || wired) return null; // a wired value is known only when the node runs
-    values[name] = widget.value;
+    if (wired) return null; // a wired value is known only when the node runs
+    if (widget) values[name] = widget.value;
   }
   values.connected = QUOTE_ROLES.some((role) => node.inputs?.some((input) => input.name === role && input.link != null));
   return values;

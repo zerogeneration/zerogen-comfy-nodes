@@ -173,10 +173,10 @@ def test_the_quote_line(account: Account, stub: StubApi) -> None:
         quoted = await body(await client.post("/zerogen/quote", json={**image, "count": 2}))
         assert quoted["text"] == "Quote $0.08" and quoted["over_cap"] is False
         assert quoted["cap_micro_usd"] == 2_000_000
-        capped = await body(
-            await client.post("/zerogen/quote", json={**image, "count": 2, "max_cost_usd": 0.05})
-        )
+        await client.post("/zerogen/settings", json={"cap_usd": {"image": 0.05}})
+        capped = await body(await client.post("/zerogen/quote", json={**image, "count": 2}))
         assert capped["text"] == "Quote $0.08, over the $0.05 cap" and capped["over_cap"]
+        assert capped["cap_micro_usd"] == 50_000
         assert stub.calls.count(("POST", "/v1/runs/quote")) == 1  # the same request, cached
         connected = await body(
             await client.post("/zerogen/quote", json={**image, "connected": True})

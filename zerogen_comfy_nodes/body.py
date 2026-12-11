@@ -21,7 +21,7 @@ OWNED = {
     "prompt": "prompt",
     "inputs": "the node's input sockets",
     "seed": "variation",
-    "maxCostMicroUsd": "max_cost_usd",
+    "maxCostMicroUsd": "the cap in ZeroGen: Settings",
     "projectId": "the destination",
     "folderId": "the destination",
     "test": None,

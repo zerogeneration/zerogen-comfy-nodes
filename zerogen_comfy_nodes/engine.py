@@ -29,11 +29,11 @@ from typing import Any, TypeVar
 import zerogen
 from zerogen import AsyncZeroGen, ZeroGenError
 
-from .body import check_number, request_key
+from .body import request_key
 from .destinations import Destinations
 from .journal import IN_FLIGHT, REUSED, Journal
-from .money import micro, usd
-from .settings import MAX_CAP_USD, Capability, OnCancel, Settings
+from .money import usd
+from .settings import Capability, OnCancel, Settings
 from .uploads import Uploads
 
 log = logging.getLogger("zerogen_comfy_nodes")
@@ -176,8 +176,8 @@ class OverCap(RunRefused):
         super().__init__(
             "cost_limit_exceeded",
             f"The quote, {usd(quoted_micro_usd)}, is over this run's cap of "
-            f"{usd(cap_micro_usd)}. Nothing ran and nothing was charged. Raise max_cost_usd on "
-            "the node, or the default in ZeroGen: Settings.",
+            f"{usd(cap_micro_usd)}. Nothing ran and nothing was charged. Raise the cap in "
+            "ZeroGen: Settings.",
         )
         self.quoted_micro_usd = quoted_micro_usd
         self.cap_micro_usd = cap_micro_usd
@@ -491,24 +491,14 @@ class NodeSession:
             inputs_folder=self.settings.inputs_folder,
         )
 
-    def cap_micro_usd(self, capability: Capability, cap_usd: float | None) -> int:
-        """The node's own cap, or the user's default for the capability when it has none (0)."""
-        if cap_usd is None or cap_usd == 0:
-            return self.settings.cap_micro_usd(capability)
-        return micro(check_number("max_cost_usd", cap_usd, minimum=0.01, maximum=MAX_CAP_USD))
-
     async def run(
-        self,
-        capability: Capability,
-        body: dict[str, Any],
-        *,
-        variation: int,
-        cap_usd: float | None = None,
+        self, capability: Capability, body: dict[str, Any], *, variation: int
     ) -> RunResult:
+        """Runs `body`, capped by the user's setting for `capability`."""
         request = RunRequest(
             body=body,
             variation=variation,
-            cap_micro_usd=self.cap_micro_usd(capability, cap_usd),
+            cap_micro_usd=self.settings.cap_micro_usd(capability),
             on_cancel=self.settings.on_cancel,
         )
         return await run(

@@ -12,7 +12,6 @@ from comfy_api.latest import io, ui
 from . import host
 from .models import PICKER
 from .run_node import MAX_COUNT, RunValues, check_values, run_image
-from .settings import MAX_CAP_USD
 
 Asset = io.Custom("ZEROGEN_ASSET")
 """A tuple of `outputs.AssetRef`: a run's outputs, or assets from the Library."""
@@ -34,7 +33,7 @@ class ZeroGenImage(io.ComfyNode):
             category="ZeroGen",
             description=(
                 "Runs a ZeroGen image model. Its outputs land in your ZeroGen Library and come "
-                "back here as images."
+                "back here as images. Runs are capped by your ZeroGen image setting."
             ),
             inputs=[
                 io.String.Input(
@@ -82,14 +81,6 @@ class ZeroGenImage(io.ComfyNode):
                     default="",
                     tooltip='Other request fields as JSON, such as {"parameters": {"steps": 4}}.',
                 ),
-                io.Float.Input(
-                    "max_cost_usd",
-                    default=0.0,
-                    min=0.0,
-                    max=MAX_CAP_USD,
-                    step=0.01,
-                    tooltip="Refuse runs quoted over this. 0 uses your ZeroGen setting.",
-                ),
                 io.String.Input(
                     "project", default="", tooltip="A project ID; blank uses your ZeroGen setting."
                 ),
@@ -114,14 +105,12 @@ class ZeroGenImage(io.ComfyNode):
         model_id: str | None = None,
         settings: str | None = None,
         count: int | None = None,
-        max_cost_usd: float | None = None,
     ) -> bool | str:
         # A wired input's value isn't known yet; it's checked when the node runs.
         values = RunValues(
             model_id=model_id or "",
             settings=settings or "",
             count=1 if count is None else count,
-            max_cost_usd=max_cost_usd or 0.0,
         )
         return check_values(values, model=model_id is not None)
 
@@ -135,7 +124,6 @@ class ZeroGenImage(io.ComfyNode):
         count: int,
         variation: int,
         settings: str,
-        max_cost_usd: float,
         project: str,
         folder: str,
         source: Any = None,
@@ -151,7 +139,6 @@ class ZeroGenImage(io.ComfyNode):
             count=count,
             variation=variation,
             settings=settings,
-            max_cost_usd=max_cost_usd,
             project=project,
             folder=folder,
         )

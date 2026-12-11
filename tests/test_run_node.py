@@ -77,7 +77,6 @@ def test_values_are_checked_before_queuing() -> None:
     assert "isn't a ZeroGen model ID" in str(check_values(RunValues("nope")))
     assert str(check_values(RunValues(STILL, settings="{"))).startswith("settings")
     assert str(check_values(RunValues(STILL, count=0))).startswith("count")
-    assert str(check_values(RunValues(STILL, max_cost_usd=5000))).startswith("max_cost_usd")
 
 
 @pytest.mark.usefixtures("live")

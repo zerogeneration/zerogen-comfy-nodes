@@ -18,7 +18,6 @@ from .body import InvalidRequest, build, check_number, parse_settings
 from .engine import NodeSession, RunRefused
 from .models import check_model_id
 from .outputs import AssetRef, decode_frames, outputs_of, run_info
-from .settings import MAX_CAP_USD
 
 AUTO = ("", "auto")
 """Values of a common setting that leave it to the model."""
@@ -40,7 +39,6 @@ class RunValues:
     count: int = 1
     variation: int = 0
     settings: str = ""
-    max_cost_usd: float = 0.0
     project: str = ""
     folder: str = ""
 
@@ -67,16 +65,14 @@ def output_fields(values: RunValues) -> dict[str, Any]:
 
 def check_values(values: RunValues, *, model: bool = True) -> bool | str:
     """What ComfyUI can check before queuing: the model ID's shape (unless `model` is False,
-    for a wired ID not known yet), the settings JSON, the count and the cap. Everything else is
-    the API's to check."""
+    for a wired ID not known yet), the settings JSON and the count. Everything else is the API's
+    to check."""
     shape = check_model_id(values.model_id) if model else True
     if shape is not True:
         return shape
     try:
         parse_settings(values.settings)
         check_number("count", values.count, minimum=1, maximum=MAX_COUNT, integer=True)
-        if values.max_cost_usd:
-            check_number("max_cost_usd", values.max_cost_usd, minimum=0.01, maximum=MAX_CAP_USD)
     except InvalidRequest as error:
         return f"{error.param}: {error}"
     return True
@@ -117,9 +113,7 @@ async def run_image(session: NodeSession, values: RunValues) -> ImageResult:
         project_id=project_id,
         folder_id=folder_id,
     )
-    result = await session.run(
-        "image", body, variation=values.variation, cap_usd=values.max_cost_usd or None
-    )
+    result = await session.run("image", body, variation=values.variation)
     assets = outputs_of(result.run)
     blobs = []
     for index, ref in enumerate(assets, 1):

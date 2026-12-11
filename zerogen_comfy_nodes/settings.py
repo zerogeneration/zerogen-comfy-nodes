@@ -3,8 +3,8 @@
 The defaults below are the design's recommendations (design.md section 10) for decisions that
 aren't settled yet; change them here and nowhere else:
 
-- `cap_usd`: the default cost cap per run, by capability (decision 9). A node's own cap
-  overrides it.
+- `cap_usd`: the cost cap per run, by capability (decision 9). Nodes have no cap of their own,
+  so a shared workflow can't raise it.
 - `on_cancel`: what ComfyUI's Cancel does to a ZeroGen run in flight (decision 6): `cancel` it,
   or `finish`, letting it finish in ZeroGen while ComfyUI stops waiting.
 - `project` and `folder`: where results go when a node names no destination, for headless use
@@ -28,6 +28,7 @@ from dataclasses import asdict, dataclass, field, replace
 from typing import Any, Literal
 
 from .credentials import FILES, CredentialStore, write_private
+from .money import micro
 
 Capability = Literal["image", "video"]
 OnCancel = Literal["cancel", "finish"]
@@ -46,7 +47,7 @@ class Settings:
     inputs_folder: str | None = "ComfyUI inputs"
 
     def cap_micro_usd(self, capability: Capability) -> int:
-        return round(self.cap_usd[capability] * 1_000_000)
+        return micro(self.cap_usd[capability])
 
     def to_json(self) -> dict[str, Any]:
         return asdict(self)

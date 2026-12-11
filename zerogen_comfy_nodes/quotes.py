@@ -15,7 +15,7 @@ from zerogen import ZeroGenError
 
 from .body import InvalidRequest, build, parse_settings, request_key
 from .clients import ClientFactory
-from .money import micro, usd
+from .money import usd
 from .run_node import RunValues, check_values, output_fields
 from .settings import Capability, Settings
 
@@ -44,7 +44,6 @@ def values_from_json(body: dict[str, Any]) -> RunValues:
         resolution=text("resolution"),
         count=number("count", 1),
         settings=text("settings"),
-        max_cost_usd=number("max_cost_usd", 0.0),
     )
 
 
@@ -91,10 +90,7 @@ class QuoteBook:
                 raise
             billing = {"mode": quote.billing.mode, "quoted": quote.billing.quoted_micro_usd}
             self._cache[key] = (time.time(), billing)
-        if values.max_cost_usd:
-            cap = micro(values.max_cost_usd)
-        else:
-            cap = settings.cap_micro_usd(capability)
+        cap = settings.cap_micro_usd(capability)
         return line(billing["mode"], billing["quoted"], cap, connected=connected)
 
 
