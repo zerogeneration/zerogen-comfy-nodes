@@ -998,6 +998,57 @@ function show(node, text, over) {
 
 setInterval(refreshQuotes, 500);
 
+// Submit mode holds take (README, "Submit and continue"): with mode on submit, take's control after
+// generate is fixed, so queuing again collects the submitted run instead of starting a new take;
+// the artist bumps take by hand for another. Back on wait, the control the node had before returns,
+// unless the artist changed it meanwhile. That control is kept in the node's properties, so a
+// workflow saved in submit mode restores it too. Checked every 500 ms, as the quote line is, so a
+// change from any front end or a loaded workflow counts.
+const TAKE_CONTROL = "zerogen_take_control"; // node property: the control before submit mode held it
+const takeHolders = new Set();
+
+function addTakeHold(nodeType, nodeData) {
+  const inputs = { ...nodeData.input?.required, ...nodeData.input?.optional };
+  if (!inputs.mode || !inputs.take?.[1]?.control_after_generate) return;
+  const created = nodeType.prototype.onNodeCreated;
+  const configured = nodeType.prototype.onConfigure;
+  const removed = nodeType.prototype.onRemoved;
+  nodeType.prototype.onNodeCreated = function () {
+    const result = created?.apply(this, arguments);
+    takeHolders.add(this);
+    return result;
+  };
+  nodeType.prototype.onConfigure = function () {
+    const result = configured?.apply(this, arguments);
+    this.zerogenMode = undefined; // loaded or pasted: the next check applies its mode
+    return result;
+  };
+  nodeType.prototype.onRemoved = function () {
+    takeHolders.delete(this);
+    return removed?.apply(this, arguments);
+  };
+}
+
+function holdTake(node) {
+  const mode = node.widgets?.find((w) => w.name === "mode")?.value;
+  const take = node.widgets?.find((w) => w.name === "take");
+  const control = take?.linkedWidgets?.find((w) => w.options?.values?.includes("fixed"));
+  if (mode === undefined || !control || mode === node.zerogenMode) return;
+  node.zerogenMode = mode;
+  node.properties ??= {};
+  const before = node.properties[TAKE_CONTROL];
+  if (mode === "submit") {
+    if (before === undefined) node.properties[TAKE_CONTROL] = control.value === "fixed" ? "increment" : control.value;
+    control.value = "fixed";
+  } else if (before !== undefined) {
+    if (control.value === "fixed") control.value = before;
+    delete node.properties[TAKE_CONTROL];
+  }
+  node.setDirtyCanvas?.(true, true);
+}
+
+setInterval(() => takeHolders.forEach(holdTake), 500);
+
 function showStatus({ detail }) {
   const node = app.graph?.getNodeById?.(detail?.nodeId);
   if (!node?.zerogenQuote) return;
@@ -1027,5 +1078,6 @@ app.registerExtension({
     addModelPickers(nodeType, nodeData);
     addLibraryPickers(nodeType, nodeData);
     addQuoteLine(nodeType, nodeData);
+    addTakeHold(nodeType, nodeData);
   },
 });

@@ -80,11 +80,10 @@ Fetches the results of a run that a ZeroGen Image or Video node submitted:
 images or videos, the ZeroGen `assets` and `run_info`, as the run node returns
 them in `wait` mode. It reads the run once. While the run is still going, the
 node says so, holds back what's downstream, and doesn't wait; queue again with
-the same take to collect it. The same take picks up its run without starting
-another. `take` counts up after each queue, so set its control to `fixed`
-before you submit a run you mean to collect. A failed or cancelled run with
-no outputs stops the node with its error, and so does a run your account
-can't read, such as another organization's.
+the same take to collect it. In `submit` mode a run node's `take` stays fixed
+until you bump it, and `wait` restores its control after generate.
+A failed or cancelled run with no outputs stops the node with its error, and
+so does a run your account can't read, such as another organization's.
 
 ## ZeroGen Load Asset
 
