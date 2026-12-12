@@ -554,24 +554,16 @@ function addLibraryPickers(nodeType, nodeData) {
   const removed = nodeType.prototype.onRemoved;
   nodeType.prototype.onNodeCreated = function () {
     const result = created?.apply(this, arguments);
-    const place = (widget, label, onClick) => {
-      // Neither in the workflow (serialize) nor in the API prompt (options.serialize).
-      const button = this.addWidget("button", label, null, onClick, { serialize: false });
-      button.serialize = false;
-      this.widgets.splice(this.widgets.indexOf(button), 1);
-      this.widgets.splice(this.widgets.indexOf(widget) + 1, 0, button);
-      return button;
-    };
     this.zerogenProjects = [];
     for (const name of projects) {
       const widget = this.widgets?.find((w) => w.name === name);
       if (!widget) continue;
-      const button = place(widget, "Pick project…", () => openProjectPicker(this, widget));
+      const button = addButtonAfter(this, widget, "Pick project…", () => openProjectPicker(this, widget));
       this.zerogenProjects.push({ widget, button });
     }
     for (const [name, projectName] of folders) {
       const widget = this.widgets?.find((w) => w.name === name);
-      if (widget) place(widget, "Pick folder…", () => openFolderPicker(this, widget, projectName));
+      if (widget) addButtonAfter(this, widget, "Pick folder…", () => openFolderPicker(this, widget, projectName));
     }
     labelled.add(this);
     return result;
