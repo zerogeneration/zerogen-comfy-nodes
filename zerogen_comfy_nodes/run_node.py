@@ -131,8 +131,7 @@ async def run_image(session: NodeSession, values: RunValues) -> ImageResult:
 
 
 async def run_video(session: NodeSession, values: RunValues, folder: Path) -> VideoResult:
-    """Runs a video model and downloads each output into `folder`, where ComfyUI previews it.
-    The cap is always the user's video setting."""
+    """Runs a video model and downloads each output into `folder`, where ComfyUI previews it."""
     body = await _body(session, values, "video", VIDEO_ROLES)
     result = await session.run("video", body, take=values.take)
     assets = outputs_of(result.run)

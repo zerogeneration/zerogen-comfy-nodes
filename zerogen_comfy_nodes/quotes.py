@@ -18,7 +18,7 @@ from .catalog import UserCache
 from .clients import ClientFactory
 from .money import usd
 from .run_node import IMAGE_ROLES, SAFE_ID, VIDEO_ROLES, RunValues, check_values, output_fields
-from .settings import Capability, Settings
+from .settings import Capability
 
 CACHE_SECONDS = 600
 MAX_INPUTS = 32
@@ -92,7 +92,6 @@ class QuoteBook:
         user: str,
         capability: Capability,
         values: RunValues,
-        settings: Settings,
         *,
         inputs: list[tuple[str, str]] | None = None,
         pending: Pending | None = None,
@@ -126,29 +125,18 @@ class QuoteBook:
             if pending and error.code == "validation_failed" and _about_inputs(error):
                 return _unpriced(pending)
             raise
-        cap = settings.cap_micro_usd(capability)
-        return line(billing["mode"], billing["quoted"], cap, partial=pending is not None)
+        return line(billing["mode"], billing["quoted"], partial=pending is not None)
 
 
-def line(mode: str, quoted: int, cap: int, *, partial: bool) -> dict[str, Any]:
-    """The quote line's words, and whether the quote is over the cap."""
-    over = mode == "platform" and quoted > cap
+def line(mode: str, quoted: int, *, partial: bool) -> dict[str, Any]:
+    """The quote line's words."""
     if mode == "test":
         text = "Test: no charge"
     elif mode == "byok":
         text = "Your provider key"
     else:
         text = f"{'From' if partial else 'Quote'} {usd(quoted)}"
-        if over:
-            text += f", over the {usd(cap)} cap"
-    return {
-        "text": text,
-        "mode": mode,
-        "quoted_micro_usd": quoted,
-        "cap_micro_usd": cap,
-        "over_cap": over,
-        "partial": partial,
-    }
+    return {"text": text, "mode": mode, "quoted_micro_usd": quoted, "partial": partial}
 
 
 def _about_inputs(error: ZeroGenError) -> bool:
@@ -163,7 +151,5 @@ def _unpriced(pending: Pending) -> dict[str, Any]:
         "text": f"Priced when run: {why}",
         "mode": None,
         "quoted_micro_usd": None,
-        "cap_micro_usd": None,
-        "over_cap": False,
         "partial": True,
     }

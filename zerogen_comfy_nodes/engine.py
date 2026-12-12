@@ -5,7 +5,8 @@ recommendations 4 and 8).
   a second, so Cancel stops a create, a wait or a download at once, the SDK's own retry sleeps
   included.
 - The journal decides whether to reuse, resume or create (see `journal`).
-- The create alone carries the cost cap. Creates and reads go out with `max_retries=0`: the
+- The pack sets no cost cap: an API key's spend is bounded by policy and the project's and
+  organization's limits (ADR-0026). Creates and reads go out with `max_retries=0`: the
   engine waits out a `429` itself, as "waiting for a run slot", for up to an hour or until
   Cancel, and retries dropped connections and server errors, saying so on the node. A create is
   retried with the same idempotency key, so a lost response never starts a second run.
@@ -179,25 +180,12 @@ class RunRefused(Exception):
         self.message = message
 
 
-class OverCap(RunRefused):
-    def __init__(self, quoted_micro_usd: int | None, cap_micro_usd: int) -> None:
-        super().__init__(
-            "cost_limit_exceeded",
-            f"The quote, {usd(quoted_micro_usd)}, is over this run's cap of "
-            f"{usd(cap_micro_usd)}. Nothing ran and nothing was charged. Raise the cap in "
-            "ZeroGen: Settings.",
-        )
-        self.quoted_micro_usd = quoted_micro_usd
-        self.cap_micro_usd = cap_micro_usd
-
-
 # ---------------------------------------------------------------------- the run
 @dataclass(frozen=True)
 class RunRequest:
     body: dict[str, Any]
-    """From `body.build`; without the cap."""
+    """From `body.build`."""
     take: int
-    cap_micro_usd: int
     on_cancel: OnCancel
     wait: bool = True
     """False returns as soon as the run has started, without waiting for it to end."""
@@ -272,7 +260,7 @@ async def run(
                 ended = True
                 return RunResult(resumed, reused=False)
         create = progress.create = _Create(
-            body={**request.body, "maxCostMicroUsd": request.cap_micro_usd},
+            body=request.body,
             idempotency_key=journal.begin(key, request.body["model"]),
         )
         started = await _create(client, request, create, key, journal, watch, progress)
@@ -325,7 +313,7 @@ async def _create(
     waiting_since: float | None = None
     failures = 0
     while True:
-        progress.update("starting", f"cap {usd(request.cap_micro_usd)}")
+        progress.update("starting")
         try:
             # Not held with `wait`, so a Cancel finds out the run's ID soon after it starts.
             create.sent = True
@@ -362,9 +350,6 @@ async def _create(
                     continue
                 raise
             journal.refused(key, error.code)
-            if error.code == "cost_limit_exceeded":
-                quoted = (error.details or {}).get("quotedMicroUsd")
-                raise OverCap(quoted, request.cap_micro_usd) from error
             raise RunRefused(error.code, error.message) from error
 
 
@@ -523,12 +508,10 @@ class NodeSession:
     async def run(
         self, capability: Capability, body: dict[str, Any], *, take: int, wait: bool = True
     ) -> RunResult:
-        """Runs `body`, capped by the user's setting for `capability`. With `wait` False, returns
-        once the run has started."""
+        """Runs `body`. With `wait` False, returns once the run has started."""
         request = RunRequest(
             body=body,
             take=take,
-            cap_micro_usd=self.settings.cap_micro_usd(capability),
             on_cancel=self.settings.on_cancel,
             wait=wait,
         )

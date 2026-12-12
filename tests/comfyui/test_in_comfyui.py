@@ -319,7 +319,7 @@ def test_the_image_node_is_defined_with_its_sockets(comfy: Comfy) -> None:
     required = node["input"]["required"]
     assert required["model_id"][1]["zerogen_model_picker"] == "image"
     assert required["take"][1]["control_after_generate"] == "increment"
-    assert "max_cost_usd" not in required  # the cap is the image setting
+    assert "max_cost_usd" not in required  # the pack sets no cost cap
     mode = required["mode"]
     assert mode[0] == "COMBO" and mode[1]["options"] == ["wait", "submit"]
     assert mode[1]["default"] == "wait"
@@ -409,7 +409,7 @@ def test_the_video_node_is_defined_with_its_sockets(comfy: Comfy) -> None:
     required = node["input"]["required"]
     assert required["model_id"][1]["zerogen_model_picker"] == "video"
     assert required["take"][1]["control_after_generate"] == "increment"
-    assert "max_cost_usd" not in required  # the cap is the video setting
+    assert "max_cost_usd" not in required
     assert required["mode"][1]["options"] == ["wait", "submit"]
     assert required["project"][1]["zerogen_project_picker"]
     assert required["folder"][1]["zerogen_folder_picker"] == "project"

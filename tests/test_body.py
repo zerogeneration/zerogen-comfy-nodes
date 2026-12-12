@@ -35,7 +35,7 @@ def test_a_body_from_widgets_and_settings() -> None:
         "seed": 7,
         "projectId": "proj_1",
     }
-    assert "maxCostMicroUsd" not in body  # only the create carries the cap
+    assert "maxCostMicroUsd" not in body  # the pack sets no cost cap
 
 
 def test_a_setting_in_two_places_is_refused() -> None:
@@ -85,10 +85,9 @@ def test_wired_values_are_checked() -> None:
         check_choice("resolution", "4k", ["480p", "720p"])
 
 
-def test_the_key_ignores_the_cap_and_order_but_not_the_take() -> None:
+def test_the_key_ignores_order_but_not_the_take() -> None:
     body = {"model": "stub/still-1/generate", "prompt": "a", "output": {"count": 1}}
     same = {"output": {"count": 1}, "prompt": "a", "model": "stub/still-1/generate"}
-    capped = {**body, "maxCostMicroUsd": 5}
-    assert request_key(body, 1) == request_key(same, 1) == request_key(capped, 1)
+    assert request_key(body, 1) == request_key(same, 1)
     assert request_key(body, 1) != request_key(body, 2)
     assert request_key(body, 1) != request_key({**body, "prompt": "b"}, 1)

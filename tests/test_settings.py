@@ -10,32 +10,21 @@ from zerogen_comfy_nodes.settings import DEFAULTS, InvalidSettings, SettingsStor
 
 
 def test_the_defaults_are_the_design_s_recommendations() -> None:
-    assert DEFAULTS.cap_usd == {"image": 2.0, "video": 10.0}
-    assert DEFAULTS.cap_micro_usd("image") == 2_000_000
-    assert DEFAULTS.cap_micro_usd("video") == 10_000_000
+    assert "cap_usd" not in DEFAULTS.to_json()  # no pack cap (decision 9, reversed)
     assert DEFAULTS.on_cancel == "cancel"
     assert DEFAULTS.project is None and DEFAULTS.folder is None
 
 
 def test_changes_are_checked() -> None:
-    changed = apply(DEFAULTS, {"cap_usd": {"image": 0.5}, "on_cancel": "finish"})
-    assert changed.cap_usd == {"image": 0.5, "video": 10.0}
-    assert changed.on_cancel == "finish"
-    assert DEFAULTS.cap_usd["image"] == 2.0  # the defaults never change
+    changed = apply(DEFAULTS, {"inputs_folder": "SH010", "on_cancel": "finish"})
+    assert (changed.inputs_folder, changed.on_cancel) == ("SH010", "finish")
+    assert DEFAULTS.on_cancel == "cancel"  # the defaults never change
 
 
 @pytest.mark.parametrize(
     ("changes", "param"),
     [
-        ({"cap_usd": {"image": 0}}, "cap_usd.image"),
-        ({"cap_usd": {"image": -1}}, "cap_usd.image"),
-        ({"cap_usd": {"image": 0.0000001}}, "cap_usd.image"),  # $0 to the micro-dollar
-        ({"cap_usd": {"image": float("nan")}}, "cap_usd.image"),
-        ({"cap_usd": {"image": True}}, "cap_usd.image"),
-        ({"cap_usd": {"image": "2"}}, "cap_usd.image"),
-        ({"cap_usd": {"image": 5000}}, "cap_usd.image"),
-        ({"cap_usd": {"speech": 1}}, "cap_usd.speech"),
-        ({"cap_usd": 3}, "cap_usd"),
+        ({"cap_usd": {"image": 2}}, "cap_usd"),  # no longer a setting
         ({"on_cancel": "ignore"}, "on_cancel"),
         ({"project": ""}, "project"),
         ({"folder": "fold_1"}, "folder"),
@@ -59,19 +48,30 @@ def test_a_destination_for_headless_use() -> None:
 
 def test_settings_are_kept_per_user(credentials: CredentialStore) -> None:
     store = SettingsStore(credentials)
-    store.update("alice_1", {"cap_usd": {"video": 3}})
-    assert store.load("alice_1").cap_usd["video"] == 3
+    store.update("alice_1", {"on_cancel": "finish"})
+    assert store.load("alice_1").on_cancel == "finish"
     assert store.load("bob_2") == DEFAULTS
 
 
 def test_a_bad_stored_value_falls_back_to_its_default(credentials: CredentialStore) -> None:
     path = credentials.folder("default") / "settings.json"
-    path.write_text(json.dumps({"cap_usd": {"image": -5}, "on_cancel": "finish"}), "utf-8")
+    path.write_text(json.dumps({"inputs_folder": 5, "on_cancel": "finish"}), "utf-8")
     loaded = SettingsStore(credentials).load("default")
-    assert loaded.cap_usd == DEFAULTS.cap_usd
+    assert loaded.inputs_folder == DEFAULTS.inputs_folder
     assert loaded.on_cancel == "finish"
     path.write_text("not json", "utf-8")
     assert SettingsStore(credentials).load("default") == DEFAULTS
+
+
+def test_an_older_version_s_caps_load_and_are_dropped_on_save(
+    credentials: CredentialStore,
+) -> None:
+    path = credentials.folder("default") / "settings.json"
+    path.write_text(json.dumps({"cap_usd": {"image": 2.0, "video": 10.0}, "on_cancel": "finish"}))
+    store = SettingsStore(credentials)
+    assert store.load("default") == apply(DEFAULTS, {"on_cancel": "finish"})
+    store.update("default", {"inputs_folder": None})
+    assert "cap_usd" not in json.loads(path.read_text(encoding="utf-8"))
 
 
 def test_a_destination_loads_whatever_order_the_file_holds(credentials: CredentialStore) -> None:
@@ -83,11 +83,11 @@ def test_a_destination_loads_whatever_order_the_file_holds(credentials: Credenti
 
 def test_saves_at_once_each_keep_their_change(credentials: CredentialStore) -> None:
     store = SettingsStore(credentials)
-    changes = [{"cap_usd": {"image": i}} if i % 2 else {"on_cancel": "finish"} for i in range(9)]
+    changes = [{"inputs_folder": f"F{i}"} if i % 2 else {"on_cancel": "finish"} for i in range(9)]
     with ThreadPoolExecutor(8) as pool:
         list(pool.map(lambda change: store.update("default", change), changes))
     loaded = store.load("default")
-    assert loaded.on_cancel == "finish" and loaded.cap_usd["image"] != DEFAULTS.cap_usd["image"]
+    assert loaded.on_cancel == "finish" and loaded.inputs_folder != DEFAULTS.inputs_folder
 
 
 def test_inputs_are_filed_into_a_folder_path_or_nowhere() -> None:

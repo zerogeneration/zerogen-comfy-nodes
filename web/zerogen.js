@@ -306,11 +306,8 @@ async function openSettings() {
   try { loaded = await call("/zerogen/settings"); }
   catch (e) { dialog.body.replaceChildren(h("div", { class: "zg-card zg-error" }, e.message)); return; }
   const { settings, defaults } = loaded;
-  const money = (value) => h("input", { class: "zg-input", type: "number", min: "0.01", step: "0.01", value: String(value) });
   const text = (value, placeholder) => h("input", { class: "zg-input", type: "text", value: value ?? "", placeholder, spellcheck: "false" });
   const fields = {
-    "cap_usd.image": money(settings.cap_usd.image),
-    "cap_usd.video": money(settings.cap_usd.video),
     on_cancel: h("select", { class: "zg-input" },
       h("option", { value: "cancel", selected: settings.on_cancel === "cancel" }, "Cancel the ZeroGen run"),
       h("option", { value: "finish", selected: settings.on_cancel === "finish" }, "Let it finish in ZeroGen")),
@@ -365,7 +362,6 @@ async function openSettings() {
     const value = (name) => fields[name].value.trim();
     try {
       await call("/zerogen/settings", {
-        cap_usd: { image: Number(value("cap_usd.image")), video: Number(value("cap_usd.video")) },
         on_cancel: value("on_cancel"),
         project: chosen.project || null,
         folder: chosen.folder || null,
@@ -381,8 +377,6 @@ async function openSettings() {
   };
   dialog.body.replaceChildren(
     h("div", { class: "zg-form" },
-      ...row("Image cap, USD", "cap_usd.image", `Default $${defaults.cap_usd.image.toFixed(2)} per run. Every ZeroGen Image run is capped by this.`),
-      ...row("Video cap, USD", "cap_usd.video", `Default $${defaults.cap_usd.video.toFixed(2)} per run. Every ZeroGen Video run is capped by this.`),
       ...row("ComfyUI's Cancel", "on_cancel", "Outputs a provider already finished are kept and charged either way."),
       ...row("Default project", "project", "Where results go when a node names none, such as from scripts."),
       ...row("Default folder", "folder", "In the default project."),
@@ -870,7 +864,7 @@ function addStatusLine(nodeType, nodeData) {
   const created = nodeType.prototype.onNodeCreated;
   nodeType.prototype.onNodeCreated = function () {
     const result = created?.apply(this, arguments);
-    const state = (this.zerogenLine = this.zerogenQuote ?? { text: "", over: false, status: null });
+    const state = (this.zerogenLine = this.zerogenQuote ?? { text: "", status: null });
     const line = this.addCustomWidget({
       name: "zerogen_status",
       type: "zerogen_status",
@@ -884,7 +878,7 @@ function addStatusLine(nodeType, nodeData) {
         line.value = text;
         ctx.save();
         ctx.font = "12px Inter, system-ui, sans-serif";
-        ctx.fillStyle = state.over && !status ? "#ff7b72" : status ? (globalThis.LiteGraph?.WIDGET_TEXT_COLOR ?? "#dddde2")
+        ctx.fillStyle = status ? (globalThis.LiteGraph?.WIDGET_TEXT_COLOR ?? "#dddde2")
           : (globalThis.LiteGraph?.WIDGET_SECONDARY_TEXT_COLOR ?? "#9a9aa2");
         const { rows, cut } = fitRows(ctx, text.replace(/^ZeroGen: /, ""), width - 30, LINE_ROWS);
         rows.forEach((row, i) => ctx.fillText(row, 15, y + 15 + i * LINE_ROW_PX));
@@ -927,9 +921,8 @@ function fitRows(ctx, text, width, rows) {
 }
 
 // The quote: what a run node's values would cost, asked 1.5 s after the last change. The server
-// caches quotes by the request's hash, and turns the line red over the user's cap for the node's
-// capability. A run node is one with a model picker and a settings value; a value it doesn't have
-// is left out.
+// caches quotes by the request's hash. A run node is one with a model picker and a settings value;
+// a value it doesn't have is left out.
 const QUOTE_VALUES = ["model_id", "prompt", "aspect_ratio", "resolution", "count", "duration_seconds", "settings"];
 const QUOTE_ROLES = ["source", "reference", "mask", "start_frame", "end_frame"];
 const QUOTE_DELAY_MS = 1500;
@@ -943,7 +936,7 @@ function addQuoteLine(nodeType, nodeData) {
   const removed = nodeType.prototype.onRemoved;
   nodeType.prototype.onNodeCreated = function () {
     const result = created?.apply(this, arguments);
-    this.zerogenQuote = { capability, text: "Quote: pick a model", over: false, status: null, key: null, timer: null, asked: 0 };
+    this.zerogenQuote = { capability, text: "Quote: pick a model", status: null, key: null, timer: null, asked: 0 };
     quoted.add(this);
     return result;
   };
@@ -1025,8 +1018,8 @@ function refreshQuotes() {
     if (state.key !== null) state.status = null;
     state.key = key;
     clearTimeout(state.timer);
-    if (values === null) { show(node, "Quote: priced when run, as a value is wired", false); continue; }
-    if (!String(values.model_id).trim()) { show(node, "Quote: pick a model", false); continue; }
+    if (values === null) { show(node, "Quote: priced when run, as a value is wired"); continue; }
+    if (!String(values.model_id).trim()) { show(node, "Quote: pick a model"); continue; }
     state.timer = setTimeout(() => askQuote(node, values, key), QUOTE_DELAY_MS);
   }
 }
@@ -1035,15 +1028,15 @@ async function askQuote(node, values, key) {
   const state = node.zerogenQuote;
   try {
     const answer = await call("/zerogen/quote", { capability: state.capability, ...values });
-    if (state.key === key) show(node, answer.text, answer.over_cap);
+    if (state.key === key) show(node, answer.text);
   } catch (e) {
     if (state.key !== key) return;
-    show(node, e.code === "not_signed_in" ? "Quote: sign in to ZeroGen" : `Quote: ${e.message}`, false);
+    show(node, e.code === "not_signed_in" ? "Quote: sign in to ZeroGen" : `Quote: ${e.message}`);
   }
 }
 
-function show(node, text, over) {
-  Object.assign(node.zerogenQuote, { text, over });
+function show(node, text) {
+  node.zerogenQuote.text = text;
   node.setDirtyCanvas?.(true, true);
 }
 

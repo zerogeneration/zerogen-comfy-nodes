@@ -3,8 +3,6 @@
 The defaults below are the design's recommendations (design.md section 10) for decisions that
 aren't settled yet; change them here and nowhere else:
 
-- `cap_usd`: the cost cap per run, by capability (decision 9). Nodes have no cap of their own,
-  so a shared workflow can't raise it.
 - `on_cancel`: what ComfyUI's Cancel does to a ZeroGen run in flight (decision 6): `cancel` it,
   or `finish`, letting it finish in ZeroGen while ComfyUI stops waiting.
 - `project` and `folder`: where results go when a node names no destination, for headless use
@@ -23,31 +21,23 @@ without a browser request, and headless prompts need them too. They aren't secre
 from __future__ import annotations
 
 import json
-import math
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import asdict, dataclass, replace
 from typing import Any, Literal
 
 from .credentials import FILES, CredentialStore, write_private
-from .money import micro
 
 Capability = Literal["image", "video"]
 OnCancel = Literal["cancel", "finish"]
 
 CAPABILITIES: tuple[Capability, ...] = ("image", "video")
-MAX_CAP_USD = 1000.0
-"""The largest cap the settings accept, as a guard against a typo, not a spending policy."""
 
 
 @dataclass(frozen=True)
 class Settings:
-    cap_usd: dict[str, float] = field(default_factory=lambda: {"image": 2.0, "video": 10.0})
     on_cancel: OnCancel = "cancel"
     project: str | None = None
     folder: str | None = None
     inputs_folder: str | None = "ComfyUI inputs"
-
-    def cap_micro_usd(self, capability: Capability) -> int:
-        return micro(self.cap_usd[capability])
 
     def to_json(self) -> dict[str, Any]:
         return asdict(self)
@@ -67,16 +57,7 @@ def apply(current: Settings, changes: dict[str, Any]) -> Settings:
     """`current` with `changes` applied, after checking each. Unknown names are refused."""
     updated = current
     for name, value in changes.items():
-        if name == "cap_usd":
-            if not isinstance(value, dict):
-                raise InvalidSettings(name, "cap_usd maps a capability to dollars.")
-            caps = dict(updated.cap_usd)
-            for capability, dollars in value.items():
-                if capability not in CAPABILITIES:
-                    raise InvalidSettings(f"cap_usd.{capability}", "No such capability.")
-                caps[capability] = _dollars(f"cap_usd.{capability}", dollars)
-            updated = replace(updated, cap_usd=caps)
-        elif name == "on_cancel":
+        if name == "on_cancel":
             if value not in ("cancel", "finish"):
                 raise InvalidSettings(name, "on_cancel is cancel or finish.")
             updated = replace(updated, on_cancel=value)
@@ -110,18 +91,6 @@ def _folder_path(param: str, value: Any) -> str | None:
     return "/".join(names)
 
 
-def _dollars(param: str, value: Any) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise InvalidSettings(param, "A cap is a number of dollars.")
-    # Caps are kept to the micro-dollar, so one that rounds to $0 is refused here rather than
-    # read back as no cap at all.
-    if not math.isfinite(value) or round(value, 6) <= 0 or value > MAX_CAP_USD:
-        raise InvalidSettings(
-            param, f"A cap is at least $0.000001 and at most ${MAX_CAP_USD:,.0f}."
-        )
-    return round(float(value), 6)
-
-
 class SettingsStore:
     def __init__(self, credentials: CredentialStore) -> None:
         self.credentials = credentials
@@ -138,7 +107,8 @@ class SettingsStore:
         if not isinstance(stored, dict):
             return DEFAULTS
         settings = DEFAULTS
-        # In the fields' order, not the file's: a folder is checked against its project.
+        # In the fields' order, not the file's: a folder is checked against its project. A name
+        # no longer a setting, such as an older version's cap_usd, is left out.
         for name in [n for n in DEFAULTS.to_json() if n in stored]:
             value = stored[name]
             try:

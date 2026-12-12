@@ -21,7 +21,7 @@ OWNED = {
     "prompt": "prompt",
     "inputs": "the node's input sockets",
     "seed": "take",
-    "maxCostMicroUsd": "the cap in ZeroGen: Settings",
+    "maxCostMicroUsd": None,
     "projectId": "the destination",
     "folderId": "the destination",
     "test": None,
@@ -100,8 +100,7 @@ def build(
     folder_id: str | None = None,
 ) -> dict[str, Any]:
     """The create body. `output` holds the node's own output widgets, None meaning the model's
-    default; `settings` is `parse_settings`'s result. Nothing here sets the cost cap, which only
-    the create sends (probe recommendation 8)."""
+    default; `settings` is `parse_settings`'s result."""
     checked = check_model_id(model)
     if checked is not True:
         raise InvalidRequest("model_id", checked)
@@ -134,10 +133,10 @@ def build(
 
 
 def request_key(body: Mapping[str, Any], take: int) -> str:
-    """The journal's key for a request: the canonical body, without the cap, and the take.
+    """The journal's key for a request: the canonical body and the take.
     Two queues of the same request and take share one result."""
     canonical = json.dumps(
-        {k: v for k, v in body.items() if k != "maxCostMicroUsd"},
+        dict(body),
         sort_keys=True,
         separators=(",", ":"),
         ensure_ascii=False,

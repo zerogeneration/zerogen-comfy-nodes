@@ -43,7 +43,7 @@ These changes replace the body where they differ.
 1. **Re-rolls make new takes.** `take` uses ComfyUI's "control after
    generate", set to **increment** by default.
    - Queue and batch count then make new takes, each priced by the quote line
-     and bounded by the cap.
+     and bounded by policy and the project's and organization's limits.
    - Where a model takes a seed (gap 13, shipped), `take` sets `seed`
      at the top level of the run request.
    - The journal still reuses a result after a crash or restart for the same
@@ -141,11 +141,13 @@ widget, the change feed, run progress and organization keys.
 | 5 | Re-queuing an identical request | New take by default (increment). The journal reuses only for the same take |
 | 7 | Run-only inputs | Intermediate, hidden from the Library. The `ComfyUI inputs` folder applies only until then |
 | 8 | Embedding workflows | Don't embed by default. The server keeps the scrubbed workflow |
+| 9 | Default cost caps | *Reversed 2026-12-12:* no pack cap. An API key's spend is approved by policy (ADR-0026), and the project's and organization's limits bound it; ADR-0027 rejects per-key spend limits, so a client-side cap only confused people and blocked legitimate runs. |
 | 13 | The pack's name | `zerogen-comfy-nodes` everywhere: the repository `zerogeneration/zerogen-comfy-nodes`, the registry ID and the install folder. Display name "ZeroGen Nodes"; node category "ZeroGen"; publisher `zerogen`. Decided 2026-12-05 to avoid ambiguity with other kinds of "nodes", knowing the registry discourages naming the platform. This replaces `zerogen-nodes` throughout the body |
 
 Still open, with the body's recommendations: 1 (capability nodes),
-6 (cancel by default), 9 (default caps), 10 (the API run cap), 11 (owner;
-the repository is settled by 13) and 12 (no partner node).
+6 (cancel by default), 10 (the API run cap), 11 (owner; the repository is
+settled by 13) and 12 (no partner node). Decision 9 was settled on
+2026-12-12, by reversing it: the pack sets no cost cap.
 
 ## Summary
 
@@ -174,11 +176,11 @@ Top recommendations:
    it writes. In 2026, researchers found 681 live API keys in shared ComfyUI
    images. Not in ComfyUI's settings either: `GET /settings` returns them to
    anyone who can reach the server.
-3. **Every paid node shows a quote and enforces a cap.** The node shows a live,
-   debounced quote, and sends `maxCostMicroUsd` from a per-node cap with a
-   pack-wide default. API keys are approved by policy (ADR-0026 §1), so the cap,
-   the wallet and project budgets are the only brakes; there is no human
-   approval step to fall back on. The pack draws its own quote line, because
+3. **Every paid node shows a quote.** The node shows a live, debounced
+   quote. API keys are approved by policy (ADR-0026 §1), so the wallet, the
+   organization's limits and project budgets are the only brakes; there is no
+   human approval step to fall back on. The pack sets no cost cap of its own
+   (decision 9, reversed 2026-12-12). The pack draws its own quote line, because
    ComfyUI's built-in price badge renders only on its partner nodes and shows
    dollars as Comfy credits. Opting into it also hands the node the artist's
    Comfy account token.
@@ -252,7 +254,7 @@ a Comfy-only place for assets.
 | Agent | The person, through the Agent | `agent`, `approval: human` | Card, or the conversation's approval mode | The Generate working folder (PRO-1420) |
 | MCP client | The person, through the client | `mcp`, `approval: human` | Panel or form, or the grant's mode | Explicit, else Unfiled |
 | Custom frontend | The key's owner | `api_key`, `approval: policy` | Policy: wallet, limits, `maxCostMicroUsd` | Explicit, else the default project, Unfiled |
-| **ComfyUI** | **The key's owner** | **`api_key`, `approval: policy`** | **Policy, plus the node's cap** | **The panel's working folder, or the node's own** |
+| **ComfyUI** | **The key's owner** | **`api_key`, `approval: policy`** | **Policy: wallet, limits** | **The panel's working folder, or the node's own** |
 
 Two things follow for Comfy:
 
@@ -261,8 +263,8 @@ Two things follow for Comfy:
   shared studio render box running one person's key attributes everything to
   that person; organization-owned keys, a GA gate in ADR-0027 §8, fix that.
 - **Nothing asks a human.** An API key's spend is approved by policy. The
-  node's cost cap and the project's monthly budget are the guard rails, so the
-  pack must make both visible (section 6).
+  organization's monthly limit and the project's monthly budget are the guard
+  rails, so the pack must make the quote and the charge visible (section 6).
 
 ### How hand-offs work
 
@@ -309,9 +311,9 @@ category.
 
 | Node | Inputs | Outputs | Spends? |
 | --- | --- | --- | --- |
-| **ZeroGen Image** | Model, prompt, settings, `source`/`reference`/`mask` inputs, destination, cost cap | `IMAGE` batch, `ZEROGEN_ASSET` list, run info | Yes |
-| **ZeroGen Video** | Model, prompt, settings, `start_frame`, `end_frame`, `reference` (image, video, audio), destination, cost cap | `VIDEO` per output, `ZEROGEN_ASSET` list, run info | Yes |
-| **ZeroGen Speech** | Model, script, voice, settings, destination, cost cap | `AUDIO`, `ZEROGEN_ASSET`, run info | Yes |
+| **ZeroGen Image** | Model, prompt, settings, `source`/`reference`/`mask` inputs, destination | `IMAGE` batch, `ZEROGEN_ASSET` list, run info | Yes |
+| **ZeroGen Video** | Model, prompt, settings, `start_frame`, `end_frame`, `reference` (image, video, audio), destination | `VIDEO` per output, `ZEROGEN_ASSET` list, run info | Yes |
+| **ZeroGen Speech** | Model, script, voice, settings, destination | `AUDIO`, `ZEROGEN_ASSET`, run info | Yes |
 | **ZeroGen Run (JSON)** | A full `/v1/runs` body, inputs by role | `ZEROGEN_ASSET` list, run info | Yes |
 | **ZeroGen Load Asset** | Asset ID (set by the panel or a picker) | `IMAGE`+`MASK`, or `VIDEO`, or `AUDIO`; `ZEROGEN_ASSET`; name; prompt | No |
 | **ZeroGen Find Assets** | Project, folder, labels, favorite, type, name search, sort, count | `ZEROGEN_ASSET` list | No |
@@ -384,11 +386,10 @@ Why this granularity:
   the workflow; the default is not, so a shared workflow files into the
   working folder of whoever runs it. Naming preset fields render from the
   preset's definition.
-- **Quote and cap.** A quote line on the node, drawn by the pack's frontend,
-  shows the quote for the current request (section 6). `Max cost` sets
-  `maxCostMicroUsd`; it defaults to the pack setting (proposed: USD 2.00 for
-  images, USD 10.00 for video). A quote over the cap turns the line red before
-  the artist queues. Not ComfyUI's `price_badge`: the frontend draws it only
+- **Quote.** A quote line on the node, drawn by the pack's frontend, shows
+  the quote for the current request (section 6). The pack sends no
+  `maxCostMicroUsd` (decision 9, reversed 2026-12-12). Not ComfyUI's
+  `price_badge`: the frontend draws it only
   for nodes marked `is_api_node`, shows dollars as Comfy credits, and
   `is_api_node` adds the artist's Comfy account token and key to the node's
   inputs. The pack's nodes never declare `is_api_node` or the
@@ -506,7 +507,7 @@ A ZeroGen section in ComfyUI's settings, and a first-run dialog:
 - **Other settings** live in ComfyUI's settings store, which is fine for
   anything that isn't secret. Python can't read that store without a request,
   so the frontend posts changes to a pack route.
-- **Defaults:** project, cost caps by capability, cache size, whether to embed
+- **Defaults:** project, cache size, whether to embed
   workflows in saved files, what an interrupt does (section 5).
 - **Test mode banner:** with a test key, every ZeroGen node shows **TEST**,
   the panel shows only the API sandbox, and folder creation is hidden, because
@@ -566,7 +567,7 @@ flowchart LR
   L -- "get + signed download" --> CA --> LD --> LOC
   LD -- "ZEROGEN_ASSET by ID" --> RUN
   LOC -- "IMAGE/VIDEO/AUDIO, uploaded with SHA-256" --> RUN
-  RUN -- "create, quote, cap, wait" --> R --> L
+  RUN -- "create, quote, wait" --> R --> L
   RUN <--> J
   R -- "outputs: lazy download" --> LOC
   LOC --> SV -- "upload + organize (+ sources)" --> L
@@ -856,7 +857,7 @@ The settings dialog recommends this set, and the pack degrades by what
 
 No destructive scope exists or is needed.
 
-### Quotes, caps and spend in the UI
+### Quotes and spend in the UI
 
 - **Before queuing:** the node's quote line shows the quote in dollars, from
   `runs.quote`, debounced (about 1.5 seconds after the last change) and cached
@@ -864,8 +865,10 @@ No destructive scope exists or is needed.
   yet, and video prices depend on input duration, so the line says "from"
   when an input is local and unpriced. `billing.mode` `byok` shows "Your
   provider key"; `test` shows "Test: no charge".
-- **At queue time:** `maxCostMicroUsd` is always sent. A quote over it fails
-  with `402 cost_limit_exceeded` and spends nothing; the node says by how much.
+- **At queue time:** the pack sends no `maxCostMicroUsd` (decision 9,
+  reversed 2026-12-12). Policy and the project's and organization's limits
+  bound spend; a run they refuse fails with one of the errors below and
+  spends nothing.
 - **After the run:** the node shows `held` and then `charged` amounts as the
   API reports them, with the billing page's wording ("A hold is not a charge").
   The panel's activity list keeps updating held runs until they're charged or
@@ -1194,7 +1197,7 @@ combos) were checked on ComfyUI 0.43.0 on 2026-10-27; see section 3.
 **Phase 1: run and save, no API changes.** The SDK changes S1 (download
 metadata), S4 (wait with updates) and S7 (pydantic floor) land first, since
 the nodes lean on them. Then: the run nodes with the model picker,
-schema-driven settings, the quote line, caps, async waits, interrupt and the
+schema-driven settings, the quote line, async waits, interrupt and the
 journal; Load Asset, Find Assets, Save to Library (folder at upload; labels and
 favorite as follow-up calls; scrubbed workflow embedded) and Organize; key
 storage in `user/__zerogen`; the asset cache. A search picker on Load Asset
@@ -1223,7 +1226,7 @@ usage.
 | 6 | What ComfyUI's Cancel does: cancel the ZeroGen run, or let it finish? | Cancel by default, with a setting to let it finish. |
 | 7 | Where inputs uploaded only to feed a run go: a `ComfyUI inputs` folder now, then the `intermediate` flag? | Yes to both. |
 | 8 | Whether files saved to the shared Library embed the workflow by default. | *Revised 2026-11-01:* store the scrubbed workflow server-side through the declaration (#1329), and don't embed it in files by default; a setting turns embedding on, honoring `--disable-metadata`. Files leave ZeroGen in deliveries and exports, and the server's copy doesn't. Until #1329 deploys, embed by default, as first proposed. |
-| 9 | Default cost caps. | USD 2.00 per image run and USD 10.00 per video run, editable per node and in settings. |
+| 9 | Default cost caps. | USD 2.00 per image run and USD 10.00 per video run, editable per node and in settings. *Reversed 2026-12-12:* no pack cap. An API key's spend is approved by policy (ADR-0026), and the project's and organization's limits bound it; ADR-0027 rejects per-key spend limits, so a client-side cap only confused people and blocked legitimate runs. |
 | 10 | Whether the API run cap (10 per organization) should rise for Comfy-heavy studios. | Revisit with phase 1 usage before GA; consider caps per plan. |
 | 11 | Who owns the pack, and whether it lives in its own repository. | Its own repository, `zerogeneration/zerogen-nodes`, released like the SDK; whoever owns the SDK owns the pack. |
 | 12 | Whether to also offer the pack as a ComfyUI partner node. | No: Comfy-credit billing bypasses the organization's wallet, budgets and attribution. |

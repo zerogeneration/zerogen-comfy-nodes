@@ -15,7 +15,7 @@ import pytest
 
 from zerogen_comfy_nodes.clients import ClientFactory
 from zerogen_comfy_nodes.credentials import CredentialStore
-from zerogen_comfy_nodes.engine import NodeSession, OverCap, Progress, RunRefused, Watcher
+from zerogen_comfy_nodes.engine import NodeSession, Progress, RunRefused, Watcher
 from zerogen_comfy_nodes.journal import Journal
 from zerogen_comfy_nodes.outputs import AssetRef
 from zerogen_comfy_nodes.run_node import (
@@ -95,13 +95,6 @@ def test_a_reused_take_reads_the_file_already_downloaded(
     assert len(downloads) == 1
     other = execute(factory, tmp_path, replace(values, take=4))
     assert other.files != first.files and len(stub.runs) == 2
-
-
-def test_the_cap_is_the_video_setting(factory: ClientFactory, tmp_path: Path) -> None:
-    settings = replace(DEFAULTS, cap_usd={"image": 2.0, "video": 0.3})
-    with pytest.raises(OverCap) as refused:
-        execute(factory, tmp_path, RunValues(TEXT, "a", duration_seconds=5), settings)
-    assert refused.value.cap_micro_usd == 300_000 and refused.value.quoted_micro_usd == 500_000
 
 
 def test_frames_and_references_go_by_role(

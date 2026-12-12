@@ -239,11 +239,8 @@ def add_routes(routes: web.RouteTableDef, context: RouteContext) -> None:
                 400, "invalid_capability", f"capability is one of {', '.join(RUN_CAPABILITIES)}."
             )
         values = values_from_json(body)
-        settings = await asyncio.to_thread(context.settings.load, user)
         inputs, pending = inputs_from_json(body)
-        line = await context.quotes.quote(
-            user, capability, values, settings, inputs=inputs, pending=pending
-        )
+        line = await context.quotes.quote(user, capability, values, inputs=inputs, pending=pending)
         return web.json_response(line)
 
     @routes.post("/zerogen/signin/start")

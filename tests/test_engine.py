@@ -9,6 +9,7 @@ from typing import Any
 
 import httpx
 import pytest
+from zerogen.resources.runs import AsyncRuns
 
 from tests.support import LIVE_KEY, TEST_KEY
 from zerogen_comfy_nodes import engine
@@ -16,7 +17,6 @@ from zerogen_comfy_nodes.body import request_key
 from zerogen_comfy_nodes.clients import ClientFactory
 from zerogen_comfy_nodes.credentials import CredentialStore
 from zerogen_comfy_nodes.engine import (
-    OverCap,
     Progress,
     RunRefused,
     RunRequest,
@@ -57,7 +57,7 @@ def signed_in(credentials: CredentialStore) -> None:
 
 
 def request(body: dict[str, Any] = IMAGE, **changes: Any) -> RunRequest:
-    fields = {"body": body, "take": 1, "cap_micro_usd": 2_000_000, "on_cancel": "cancel"}
+    fields = {"body": body, "take": 1, "on_cancel": "cancel"}
     return RunRequest(**{**fields, **changes})
 
 
@@ -108,17 +108,19 @@ def test_a_run_ends_and_the_same_take_is_reused(
 
 
 @pytest.mark.usefixtures("signed_in")
-def test_the_cap_refuses_before_anything_runs(
-    factory: ClientFactory, journal: Journal, stub: StubApi
+def test_the_create_sets_no_cost_cap(
+    factory: ClientFactory, journal: Journal, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    with pytest.raises(OverCap) as refused:
-        go(factory, journal, request(cap_micro_usd=10_000))
-    assert refused.value.quoted_micro_usd == 80_000
-    assert "$0.08" in refused.value.message and "$0.01" in refused.value.message
-    assert stub.runs == {}
-    entry = journal.get(request_key(IMAGE, 1))
-    assert entry["status"] == "refused" and entry["idempotency_key"] is None
-    assert go(factory, journal, request()).run.status == "succeeded"
+    bodies = []
+    create = AsyncRuns.create
+
+    async def spy(self: AsyncRuns, body: dict[str, Any], **options: Any) -> Any:
+        bodies.append(body)
+        return await create(self, body, **options)
+
+    monkeypatch.setattr(AsyncRuns, "create", spy)
+    go(factory, journal, request())
+    assert len(bodies) == 1 and "maxCostMicroUsd" not in bodies[0]  # policy and limits bound it
 
 
 @pytest.mark.usefixtures("signed_in")

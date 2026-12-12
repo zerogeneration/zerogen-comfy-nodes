@@ -22,7 +22,7 @@ from zerogen_comfy_nodes.models import ModelCatalog
 from zerogen_comfy_nodes.quotes import QuoteBook
 from zerogen_comfy_nodes.routes import RouteContext, add_routes
 from zerogen_comfy_nodes.run_node import RunValues
-from zerogen_comfy_nodes.settings import DEFAULTS, SettingsStore
+from zerogen_comfy_nodes.settings import SettingsStore
 from zerogen_comfy_nodes.stub import StubApi
 
 Scenario = Callable[[TestClient], Awaitable[None]]
@@ -136,16 +136,14 @@ def test_settings_round_trip(account: Account) -> None:
     async def scenario(client: TestClient) -> None:
         first = await body(await client.get("/zerogen/settings"))
         assert first["settings"] == first["defaults"]
-        assert first["defaults"]["cap_usd"] == {"image": 2.0, "video": 10.0}
-        changed = await body(
-            await client.post("/zerogen/settings", json={"cap_usd": {"video": 4.5}})
-        )
-        assert changed["settings"]["cap_usd"] == {"image": 2.0, "video": 4.5}
+        assert "cap_usd" not in first["defaults"]
+        changed = await body(await client.post("/zerogen/settings", json={"on_cancel": "finish"}))
+        assert changed["settings"]["on_cancel"] == "finish"
         refused = await client.post("/zerogen/settings", json={"on_cancel": "explode"})
         assert refused.status == 400
         assert (await body(refused))["error"]["param"] == "on_cancel"
         other = await body(await client.get("/zerogen/settings", headers={"comfy-user": "bob_2"}))
-        assert other["settings"]["cap_usd"]["video"] == 10.0
+        assert other["settings"]["on_cancel"] == "cancel"
 
     serve(account, scenario)
 
@@ -178,12 +176,9 @@ def test_the_quote_line(account: Account, stub: StubApi) -> None:
         assert (await body(refused))["error"]["code"] == "not_signed_in"
         await client.post("/zerogen/key", json={"api_key": LIVE_KEY})
         quoted = await body(await client.post("/zerogen/quote", json={**image, "count": 2}))
-        assert quoted["text"] == "Quote $0.08" and quoted["over_cap"] is False
-        assert quoted["cap_micro_usd"] == 2_000_000
-        await client.post("/zerogen/settings", json={"cap_usd": {"image": 0.05}})
-        capped = await body(await client.post("/zerogen/quote", json={**image, "count": 2}))
-        assert capped["text"] == "Quote $0.08, over the $0.05 cap" and capped["over_cap"]
-        assert capped["cap_micro_usd"] == 50_000
+        assert quoted["text"] == "Quote $0.08" and "over_cap" not in quoted  # no pack cap
+        again = await body(await client.post("/zerogen/quote", json={**image, "count": 2}))
+        assert again == quoted
         assert stub.calls.count(("POST", "/v1/runs/quote")) == 1  # the same request, cached
         local = await body(await client.post("/zerogen/quote", json={**image, "pending": "upload"}))
         assert local["text"] == "From $0.04" and local["partial"] is True
@@ -212,12 +207,12 @@ def test_the_quote_line(account: Account, stub: StubApi) -> None:
     serve(account, scenario)
 
 
-def test_a_video_quote_prices_the_duration_against_the_video_cap(account: Account) -> None:
+def test_a_video_quote_prices_the_duration(account: Account) -> None:
     async def scenario(client: TestClient) -> None:
         await client.post("/zerogen/key", json={"api_key": LIVE_KEY})
         video = {"capability": "video", "model_id": "stub/motion-1/text-to-video", "prompt": "a"}
         quoted = await body(await client.post("/zerogen/quote", json=video))
-        assert quoted["text"] == "Quote $0.50" and quoted["cap_micro_usd"] == 10_000_000
+        assert quoted["text"] == "Quote $0.50"
         longer = await body(
             await client.post("/zerogen/quote", json={**video, "duration_seconds": 8})
         )
@@ -250,7 +245,7 @@ def test_a_test_credential_quotes_nothing_charged(account: Account) -> None:
         await client.post("/zerogen/key", json={"api_key": TEST_KEY})
         image = {"capability": "image", "model_id": "stub/still-1/generate", "prompt": "a"}
         quoted = await body(await client.post("/zerogen/quote", json=image))
-        assert quoted["text"] == "Test: no charge" and quoted["over_cap"] is False
+        assert quoted["text"] == "Test: no charge"
 
     serve(account, scenario)
 
@@ -296,14 +291,14 @@ def test_a_quote_read_with_a_credential_since_replaced_isn_t_kept(
             await gate.wait()  # the quote was read with the test key; it lands after the switch
 
         monkeypatch.setattr(account.factory, "session", slow)
-        old = asyncio.ensure_future(quotes.quote("default", "image", values, DEFAULTS))
+        old = asyncio.ensure_future(quotes.quote("default", "image", values))
         await asyncio.sleep(0.05)
         monkeypatch.setattr(account.factory, "session", session)
         await account.store_key("default", LIVE_KEY)
         quotes.forget("default")  # as Account.on_change does
         gate.set()
         assert (await old)["text"] == "Test: no charge"
-        fresh = await quotes.quote("default", "image", values, DEFAULTS)
+        fresh = await quotes.quote("default", "image", values)
         assert fresh["text"] == "Quote $0.04"
 
     asyncio.run(scenario())

@@ -63,9 +63,10 @@ settings).
   new take. The same take reuses its result, even after a restart.
   For models that take a seed, `take` is the seed.
 - **Cost and progress.** The line at the bottom of the node shows the quote;
-  during and after a run, what the run is doing and what it cost. `max_cost_usd`
-  refuses a run quoted over it; 0 uses your setting. Test credentials show
-  "Test: no charge".
+  during and after a run, what the run is doing and what it cost. Test
+  credentials show "Test: no charge". The pack sets no cost cap of its own:
+  your organization's approval policy and its project and organization spend
+  limits bound what a key spends.
 - **Outputs.** `images`, the ZeroGen `assets`, and `run_info`: the run, how it
   ended, what it cost, and any failed output's error.
 - **Submit mode.** With `mode` on `submit`, the node starts the run and lets
@@ -136,14 +137,11 @@ ComfyUI user has their own settings for each API address:
 
 | Setting | Default |
 | --- | --- |
-| Cost cap per image run | USD 2 |
-| Cost cap per video run | USD 10 |
 | ComfyUI's Cancel | cancels the ZeroGen run; or let it finish in ZeroGen |
 | Default project and folder | the organization's default project (a test credential's sandbox), Unfiled |
 | Inputs folder | `ComfyUI inputs`, in the run's project, for local media a run node uploads; blank for Unfiled |
 
-A node's own cap overrides the setting. The defaults are in
-`zerogen_comfy_nodes/settings.py`.
+The defaults are in `zerogen_comfy_nodes/settings.py`.
 
 ## Development
 
