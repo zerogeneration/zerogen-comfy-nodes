@@ -519,7 +519,7 @@ def test_save_to_library_keeps_the_workflow_named_from_the_front_end(
     image = _add(page, "EmptyImage", (80, 160), width=64, height=48, batch_size=1, color=255)
     save = _add(page, "ZeroGenSaveToLibrary", (480, 160), filename_prefix="named-workflow")
     _connect(page, image, 0, save, "media")
-    keyed = _add(page, "ZeroGenTest_Keyed", (80, 560), prompt="fog at dawn", api_key="sk-pasted")
+    _add(page, "ZeroGenTest_Keyed", (80, 560), prompt="fog at dawn", api_key="sk-pasted")
     _settle(page)
     before = set(_declared(comfy))
     _queue(page)
@@ -532,11 +532,13 @@ def test_save_to_library_keeps_the_workflow_named_from_the_front_end(
         assert record.get("workflow") is None
         return
     assert line.startswith("ZeroGen: saved 1") and "workflow" not in line, line
-    nodes = {node["id"]: node for node in record["workflow"]["nodes"]}
-    assert nodes[image]["widgets_values_named"]["width"] == 64
-    assert nodes[image]["widgets_values"][:2] == [64, 48]
-    assert nodes[keyed]["widgets_values_named"] == {"prompt": "fog at dawn", "api_key": ""}
-    assert nodes[keyed]["widgets_values"] == ["fog at dawn", ""]
+    # By type: the front end's node IDs needn't survive as the test sees them.
+    nodes = {node["type"]: node for node in record["workflow"]["nodes"]}
+    empty, keyed = nodes["EmptyImage"], nodes["ZeroGenTest_Keyed"]
+    assert empty["widgets_values_named"]["width"] == 64
+    assert empty["widgets_values"][:2] == [64, 48]
+    assert keyed["widgets_values_named"] == {"prompt": "fog at dawn", "api_key": ""}
+    assert keyed["widgets_values"] == ["fog at dawn", ""]
     assert "sk-pasted" not in str(record["workflow"])
 
 
