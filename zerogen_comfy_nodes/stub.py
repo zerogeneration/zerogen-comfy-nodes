@@ -16,6 +16,9 @@ Runs end `run_seconds` after they start, or the request's `test.delaySeconds`. T
 download as placeholders: a solid PNG in the requested aspect ratio for an image model, and a
 one-second MP4 (`VIDEO`) for a video model. `Prefer: wait` holds a response without blocking,
 so only async clients may read runs.
+
+The Library holds uploads and the outputs of ended runs, with names, labels and favorites to
+search. `add_asset` puts an asset there directly, and `LABELS` are the organizations' labels.
 """
 
 from __future__ import annotations
@@ -167,7 +170,12 @@ class StubApi:
         self._idempotent: dict[tuple[str, str], str] = {}
         self.folders: dict[str, dict[str, Any]] = {}
         self.assets: dict[str, _Asset] = {}
+        """Uploaded assets, and those `add_asset` added."""
+        self.outputs: dict[str, _Asset] = {}
+        """Ended runs' outputs, added when the Library is next read."""
         self.uploads: dict[str, _Upload] = {}
+        self.labels = {label_id: dict(label) for label_id, label in LABELS.items()}
+        self._sequence = 0
         self.projects = dict(_PROJECTS)
         for number in range(1, self.extra_projects + 1):
             self.projects[f"proj_extra{number:04d}"] = {
@@ -221,6 +229,46 @@ class StubApi:
         with self._lock:
             self._refresh.clear()
             self._access.clear()
+
+    def add_asset(
+        self,
+        name: str,
+        mime_type: str = "image/png",
+        *,
+        project_id: str = "proj_default",
+        organization: str = "org_stub",
+        folders: tuple[str, ...] = (),
+        labels: tuple[str, ...] = (),
+        favorite: bool = False,
+        prompt: str | None = None,
+        data: bytes | None = None,
+    ) -> str:
+        """Puts an asset in the Library, as if someone had uploaded it, and returns its ID.
+        `folders` and `labels` are IDs; `data` defaults to a small PNG, or `VIDEO`."""
+        if data is None:
+            data = VIDEO if mime_type.startswith("video/") else _png(4, 2, (200, 100, 50))
+        with self._lock:
+            asset = _Asset(
+                id=f"asset_{secrets.token_hex(8)}",
+                organization=organization,
+                project_id=project_id,
+                sha256=hashlib.sha256(data).hexdigest(),
+                filename=name,
+                mime_type=mime_type,
+                data=data,
+                folders=set(folders),
+                labels=set(labels),
+                favorite=favorite,
+                prompt=prompt,
+                sequence=self._next(),
+            )
+            self.assets[asset.id] = asset
+            return asset.id
+
+    def _next(self) -> int:
+        """The next asset's place in creation order; the lock is held."""
+        self._sequence += 1
+        return self._sequence
 
     def _device_by_code(self, user_code: str) -> _Device:
         with self._lock:
@@ -477,6 +525,8 @@ class _Run:
     cancelled: float | None = None
     kept: int = 0
     aspect_ratio: str | None = None
+    prompt: str | None = None
+    folder_id: str | None = None
 
     def size(self) -> tuple[int, int]:
         """Placeholder images are 64 pixels on the long side, in the requested aspect ratio;
@@ -623,6 +673,8 @@ def _create_run(stub: StubApi, request: httpx.Request) -> Reply:
         ends=now + seconds,
         outcomes=outcomes[:count],
         aspect_ratio=(body.get("output") or {}).get("aspectRatio"),
+        prompt=body.get("prompt"),
+        folder_id=body.get("folderId"),
     )
     if key:
         stub._idempotent[(organization["id"], key)] = run_id
@@ -758,24 +810,53 @@ def _asset_file(
 ) -> tuple[str, str, str, bytes] | None:
     """An asset's project, filename, type and bytes: an upload's own, or a placeholder for a
     run output, as test mode's placeholder media."""
-    uploaded = stub.assets.get(asset_id)
-    if uploaded is not None:
-        if uploaded.organization != organization:
-            return None
-        return uploaded.project_id, uploaded.filename, uploaded.mime_type, uploaded.data
-    match = re.fullmatch(r"asset_([0-9a-f]+)_(\d+)", asset_id)
-    run = stub.runs.get(f"run_{match.group(1)}") if match else None
-    if run is None or run.organization != organization or match is None:
+    asset = _library(stub).get(asset_id)
+    if asset is None or asset.organization != organization:
         return None
-    index = int(match.group(2))
+    return asset.project_id, asset.filename, asset.mime_type, asset.data
+
+
+def _library(stub: StubApi) -> dict[str, _Asset]:
+    """Every asset, by ID: uploads, and each ended run's succeeded outputs."""
+    now = time.time()
+    for run in stub.runs.values():
+        if run.ended(now) is None:
+            continue
+        for output in run.to_json(now)["outputs"]:
+            asset_id = f"asset_{run.id[4:]}_{output['index']}"
+            if output["status"] != "succeeded" or asset_id in stub.outputs:
+                continue
+            placeholder = _placeholder(run, output["index"])
+            if placeholder is None:
+                continue
+            filename, mime_type, data = placeholder
+            stub.outputs[asset_id] = _Asset(
+                id=asset_id,
+                organization=run.organization,
+                project_id=run.project_id,
+                sha256=hashlib.sha256(data).hexdigest(),
+                filename=filename,
+                mime_type=mime_type,
+                data=data,
+                folders={run.folder_id} if run.folder_id else set(),
+                prompt=run.prompt,
+                run_id=run.id,
+                output_index=output["index"],
+                origin="generated",
+                sequence=stub._next(),
+            )
+    return {**stub.assets, **stub.outputs}
+
+
+def _placeholder(run: _Run, index: int) -> tuple[str, str, bytes] | None:
     if run.model["capability"] == "video":
-        return run.project_id, f"{run.id}-{index}.mp4", "video/mp4", VIDEO
+        return f"{run.id}-{index}.mp4", "video/mp4", VIDEO
     if run.model["capability"] != "image":
         return None  # speech placeholders come with its node
     width, height = run.size()
     shade = int(run.id[-2:], 16)
     data = _png(width, height, (shade, (index * 80) % 256, 128))
-    return run.project_id, f"{run.id}-{index}.png", "image/png", data
+    return f"{run.id}-{index}.png", "image/png", data
 
 
 def _get_download(stub: StubApi, request: httpx.Request) -> httpx.Response:
@@ -941,6 +1022,14 @@ def _project_json(stub: StubApi, project_id: str) -> dict[str, Any]:
     }
 
 
+LABELS = {
+    "lab_approved": {"name": "approved", "organization": "org_stub"},
+    "lab_review": {"name": "needs-review", "organization": "org_stub"},
+    "lab_other": {"name": "approved", "organization": "org_stub_other"},
+}
+"""Each organization's labels. Only owners and admins make labels, so the pack never does."""
+
+
 @dataclass
 class _Asset:
     id: str
@@ -951,6 +1040,45 @@ class _Asset:
     mime_type: str
     data: bytes
     folders: set[str] = field(default_factory=set)
+    labels: set[str] = field(default_factory=set)
+    favorite: bool = False
+    prompt: str | None = None
+    run_id: str | None = None
+    output_index: int | None = None
+    origin: str = "upload"
+    sequence: int = 0
+    """Creation order, for sorting."""
+
+    def to_json(self, stub: StubApi, *, detail: bool = False) -> dict[str, Any]:
+        found = {
+            "id": self.id,
+            "projectId": self.project_id,
+            "name": self.filename,
+            "type": self.mime_type.split("/", 1)[0],
+            "origin": self.origin,
+            "mimeType": self.mime_type,
+            "sizeBytes": len(self.data),
+            "width": None,
+            "height": None,
+            "durationMs": 1000 if self.mime_type.startswith("video/") else None,
+            "favorite": self.favorite,
+            "labels": [
+                {"id": label, "name": stub.labels[label]["name"]} for label in sorted(self.labels)
+            ],
+            "runId": self.run_id,
+            "outputIndex": self.output_index,
+            "createdBy": {"id": "user_stub", "name": None},
+            "createdVia": "api",
+            "declared": None,
+            "createdAt": _CREATED_AT,
+            "deletedAt": None,
+            "webUrl": None,
+            "attachmentCount": None,
+            "preview": None,
+        }
+        if detail:
+            found |= {"prompt": self.prompt, "promptTruncated": False, "attachments": None}
+        return found
 
 
 @dataclass
@@ -1141,7 +1269,7 @@ def _create_upload(stub: StubApi, request: httpx.Request) -> httpx.Response:
         folder_id=folder_id,
     )
     stub.uploads[upload.id] = upload
-    existing = next(
+    existing = next(  # among uploads: placeholder outputs share their bytes
         (
             a
             for a in stub.assets.values()
@@ -1197,10 +1325,107 @@ def _complete_upload(stub: StubApi, request: httpx.Request) -> httpx.Response:
             filename=upload.filename,
             mime_type=upload.mime_type,
             data=data,
+            sequence=stub._next(),
         )
         stub.assets[asset.id] = asset
         _ready(upload, asset)
     return _json(upload.to_json())
+
+
+def _search_assets(stub: StubApi, request: httpx.Request) -> httpx.Response:
+    who = stub._who(request)
+    if isinstance(who, httpx.Response):
+        return who
+    caller, organization = who
+    query = request.url.params
+    readable = _projects_for(stub, caller)
+    project = query.get("projectId")
+    if project is not None and project not in readable:
+        return _error(404, "not_found", "No such project.", param="projectId")
+    folder = query.get("folderId")
+    if folder is not None and project is None:
+        return _error(400, "validation_failed", "folderId needs projectId.", param="folderId")
+    if folder not in (None, "unfiled") and stub.folders.get(folder, {}).get("projectId") != project:
+        return _error(404, "not_found", "No such folder in that project.", param="folderId")
+    words = (query.get("q") or "").casefold().split()[:8]
+    if query.get("q") is not None and len(query["q"].strip()) < 2:
+        return _error(400, "validation_failed", "q is at least two characters.", param="q")
+    labels = set(query.get_list("labelId"))
+    favorite = query.get("favorite")
+    try:
+        limit = int(query.get("limit", "20"))
+        start = int(query.get("cursor", "0"))
+    except ValueError:
+        return _error(400, "validation_failed", "limit and cursor are numbers in the stub.")
+    if not 1 <= limit <= 50:
+        return _error(400, "validation_failed", "limit is 1 to 50.", param="limit")
+    found = [
+        a
+        for a in _library(stub).values()
+        if a.organization == organization
+        and a.project_id in readable
+        and project in (None, a.project_id)
+        and (folder is None or (folder == "unfiled" and not a.folders) or folder in a.folders)
+        and (favorite is None or a.favorite == (favorite == "true"))
+        and (not labels or labels & a.labels)
+        and query.get("type") in (None, a.mime_type.split("/", 1)[0])
+        and all(word in a.filename.casefold() for word in words)
+    ]
+    found.sort(key=lambda a: a.sequence, reverse=query.get("sort", "newest") == "newest")
+    page = found[start : start + limit]
+    more = start + limit < len(found)
+    return _json(
+        {
+            "data": [a.to_json(stub) for a in page],
+            "nextCursor": str(start + limit) if more else None,
+        }
+    )
+
+
+def _asset_for(stub: StubApi, request: httpx.Request) -> _Asset | httpx.Response:
+    who = stub._who(request)
+    if isinstance(who, httpx.Response):
+        return who
+    caller, organization = who
+    asset = _library(stub).get(request.url.path.split("/")[3])
+    if (
+        asset is None
+        or asset.organization != organization
+        or asset.project_id not in _projects_for(stub, caller)
+    ):
+        return _error(404, "not_found", "No such asset.")
+    return asset
+
+
+def _get_asset(stub: StubApi, request: httpx.Request) -> httpx.Response:
+    asset = _asset_for(stub, request)
+    if isinstance(asset, httpx.Response):
+        return asset
+    return _json(asset.to_json(stub, detail=True))
+
+
+def _list_labels(stub: StubApi, request: httpx.Request) -> httpx.Response:
+    who = stub._who(request)
+    if isinstance(who, httpx.Response):
+        return who
+    _, organization = who
+    labels = [
+        {
+            "id": label_id,
+            "name": label["name"],
+            "description": None,
+            "color": "#7c5cff",
+            "assetCount": None,
+            "archivedAt": None,
+        }
+        for label_id, label in stub.labels.items()
+        if label["organization"] == organization
+    ]
+    page = _page(request, labels)
+    if isinstance(page, httpx.Response):
+        return page
+    items, cursor = page
+    return _json({"data": items, "nextCursor": cursor})
 
 
 # ---------------------------------------------------------------------- helpers
@@ -1213,6 +1438,8 @@ _ROUTES: dict[tuple[str, str, str], Handler] = {
     ("POST", API.host, "/v1/folders"): _create_folder,
     ("POST", API.host, "/v1/uploads"): _create_upload,
     ("POST", API.host, "/v1/runs/quote"): _quote_run,
+    ("GET", API.host, "/v1/assets"): _search_assets,
+    ("GET", API.host, "/v1/labels"): _list_labels,
     ("GET", API.host, "/.well-known/oauth-protected-resource/v1"): _protected_resource,
     ("GET", "auth.zerogen.invalid", "/.well-known/oauth-authorization-server"): (
         _authorization_server
@@ -1230,6 +1457,7 @@ _PATTERNS: dict[tuple[str, re.Pattern[str]], Handler] = {
     ("GET", re.compile(r"/v1/models/[a-z0-9][a-z0-9._/-]*")): _model_detail,
     ("GET", re.compile(r"/v1/projects/proj_[a-z0-9_]+")): _get_project,
     ("GET", re.compile(r"/v1/assets/asset_[0-9a-f_]+/download")): _asset_download,
+    ("GET", re.compile(r"/v1/assets/asset_[0-9a-f_]+")): _get_asset,
 }
 
 
