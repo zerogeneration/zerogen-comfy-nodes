@@ -16,6 +16,8 @@ from zerogen_comfy_nodes.outputs import billing_text
 from zerogen_comfy_nodes.run_node import RunValues, _final_info, run_image
 from zerogen_comfy_nodes.stub import StubApi
 
+LANDED = "; it landed in Unfiled in Default"
+
 
 @pytest.fixture(autouse=True)
 def live(credentials: CredentialStore) -> None:
@@ -49,10 +51,10 @@ def test_a_run_settled_by_the_downloads_ends_on_its_charge(
         result = await session.run("image", {"model": STILL, "prompt": "a"}, take=1)
         assert result.run.billing.state == "held"  # read as it ended
         stub.runs[result.run.id].settle_seconds = 0  # settled meanwhile
-        return result.run.id, await _final_info(session, result.run, result.reused)
+        return result.run.id, await _final_info(session, RunValues(STILL, "a"), result)
 
     run_id, info = within(factory, tmp_path, work)
-    assert info == f"{run_id} · succeeded · 1 of 1 outputs · charged $0.04"
+    assert info == f"{run_id} · succeeded · 1 of 1 outputs · charged $0.04{LANDED}"
 
 
 def test_a_run_not_settled_yet_says_so(
@@ -61,7 +63,7 @@ def test_a_run_not_settled_yet_says_so(
     stub.settle_seconds = 3600
     result = within(factory, tmp_path, lambda session: run_image(session, RunValues(STILL, "a")))
     assert result.info.endswith(
-        "succeeded · 1 of 1 outputs · $0.04 held until it settles (a hold is not a charge)"
+        "succeeded · 1 of 1 outputs · $0.04 held until it settles (a hold is not a charge)" + LANDED
     )
     run_id = result.assets[0].run_id
     assert stub.calls.count(("GET", f"/v1/runs/{run_id}")) == 1  # once more, after the downloads
@@ -72,7 +74,7 @@ def test_a_reused_or_settled_run_isn_t_read_again(
 ) -> None:
     values = RunValues(STILL, "a", take=1)
     first = within(factory, tmp_path, lambda session: run_image(session, values))
-    assert first.info.endswith("charged $0.04")
+    assert first.info.endswith("charged $0.04" + LANDED)
     run_id = first.assets[0].run_id
     reads = stub.calls.count(("GET", f"/v1/runs/{run_id}"))
     again = within(factory, tmp_path, lambda session: run_image(session, values))

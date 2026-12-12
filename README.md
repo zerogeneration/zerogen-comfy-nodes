@@ -68,7 +68,7 @@ settings).
   your organization's approval policy and its project and organization spend
   limits bound what a key spends.
 - **Outputs.** `images`, the ZeroGen `assets`, and `run_info`: the run, how it
-  ended, what it cost, and any failed output's error.
+  ended, what it cost, any failed output's error, and where the results landed.
 - **Submit mode.** With `mode` on `submit`, the node starts the run and lets
   ComfyUI's queue go on without it; `run_info` says where the results will
   land, and the nodes that take its `images` and `assets` don't run. Pick the

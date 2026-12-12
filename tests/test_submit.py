@@ -88,6 +88,26 @@ def test_submit_returns_once_the_run_starts_and_says_where_it_lands(
     waited = within(factory, tmp_path, lambda session: run_image(session, values))
     assert [ref.run_id for ref in waited.assets] == [submitted.run_id] * 2
     assert creates(stub) == 1
+    # Wait mode says where it landed, in the same words.
+    assert waited.info.endswith("; it landed in SH010/stills in Default")
+
+
+@pytest.mark.usefixtures("live")
+def test_a_wait_mode_run_says_where_it_landed(
+    factory: ClientFactory, tmp_path: Path, stub: StubApi
+) -> None:
+    def landed(values: RunValues, settings: Settings = DEFAULTS) -> str:
+        info = within(factory, tmp_path, lambda session: run_image(session, values), settings).info
+        return info.split("; ", 1)[1]
+
+    assert landed(RunValues(STILL, "a", take=1)) == "it landed in Unfiled in Default"
+    assert landed(RunValues(STILL, "b", take=1, project="proj_other", folder="SH020")) == (
+        "it landed in SH020 in Other"
+    )
+    settings = replace(DEFAULTS, project="proj_other", folder="fold_x")
+    assert landed(RunValues(STILL, "c", take=1), settings) == (
+        "it landed in your default folder in Other"
+    )
 
 
 @pytest.mark.usefixtures("live")
@@ -113,6 +133,8 @@ def test_a_test_credential_s_run_lands_in_its_sandbox(
     credentials.store_api_key("default", TEST_KEY)
     submitted = submit(factory, tmp_path, RunValues(STILL, "a", take=1, folder="SH010"))
     assert submitted.info.endswith("; it's in your test sandbox")
+    waited = within(factory, tmp_path, lambda s: run_image(s, RunValues(STILL, "b", take=1)))
+    assert waited.info.endswith(" · test: nothing charged; it landed in your test sandbox")
 
 
 @pytest.mark.usefixtures("live")

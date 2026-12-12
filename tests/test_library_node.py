@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import io
+import os
 import wave
 from collections.abc import Awaitable, Callable
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, TypeVar
 
 import numpy as np
@@ -14,7 +16,7 @@ import pytest
 from PIL import Image
 
 from tests.support import TEST_KEY
-from zerogen_comfy_nodes import library
+from zerogen_comfy_nodes import library, run_node
 from zerogen_comfy_nodes.clients import ClientFactory
 from zerogen_comfy_nodes.credentials import CredentialStore
 from zerogen_comfy_nodes.engine import NodeSession, Progress, Watcher
@@ -180,6 +182,37 @@ def test_access_is_checked_every_time_and_the_file_fetched_once(
     assert first.path.read_bytes() == stub.assets[asset_id].data
     assert stub.calls.count(("GET", f"/v1/assets/{asset_id}")) == 2
     assert stub.calls.count(("GET", f"/v1/assets/{asset_id}/download")) == 1
+
+
+@pytest.mark.usefixtures("live")
+def test_two_loads_of_one_asset_at_once_share_its_file(
+    factory: ClientFactory, tmp_path: Path, stub: StubApi, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two Load Asset nodes of one asset run at once in a prompt. On Windows, replacing a file
+    another node has open fails; the later download keeps the file the earlier one wrote."""
+    asset_id = stub.add_asset("plate.png")
+    refused = []
+
+    def replace_as_windows_does(source: Path, target: Path) -> None:
+        if Path(target).exists():  # the other node has it open
+            refused.append(target)
+            raise PermissionError(13, "Access is denied", str(target))
+        os.replace(source, target)
+
+    monkeypatch.setattr(run_node, "os", SimpleNamespace(replace=replace_as_windows_does))
+
+    async def both(session: NodeSession) -> list[LoadedAsset]:
+        return list(
+            await asyncio.gather(
+                load_asset(session, asset_id, tmp_path), load_asset(session, asset_id, tmp_path)
+            )
+        )
+
+    first, second = run(factory, tmp_path, both)
+    assert stub.calls.count(("GET", f"/v1/assets/{asset_id}/download")) == 2  # they raced
+    assert refused == [tmp_path / f"{asset_id}.png"]
+    assert first.path == second.path and first.path.read_bytes() == stub.assets[asset_id].data
+    assert [p.name for p in tmp_path.iterdir() if p.suffix == ".part"] == []
 
 
 @pytest.mark.usefixtures("live")

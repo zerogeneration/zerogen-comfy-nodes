@@ -251,6 +251,7 @@ def _wait_status(page: Any, node: int, pattern: str) -> str:
 
 
 RUN_LINE = r"^ZeroGen: (\S+) · succeeded · 1 of 1 outputs · "
+LANDED = "; it landed in your test sandbox$"
 
 
 def test_the_pack_nodes_appear(page: Any) -> None:
@@ -427,7 +428,7 @@ def test_an_image_run_finishes_with_its_image_in_preview(
 ) -> None:
     image, preview = run_graph["image"], run_graph["preview"]
     _queue(page)
-    line = _wait_status(page, image, RUN_LINE + "test: nothing charged$")
+    line = _wait_status(page, image, RUN_LINE + "test: nothing charged" + LANDED)
     run_graph["first_run"] = re.match(RUN_LINE, line).group(1)
     _one_status_line(page, image)
     assert _width(page, image) == run_graph["width"]
@@ -440,11 +441,11 @@ def test_the_same_take_is_reused(page: Any, run_graph: dict[str, int]) -> None:
     first = run_graph["first_run"]
     _set(page, image, take=1)
     _queue(page)
-    line = _wait_status(page, image, RUN_LINE + "test: nothing charged$")
+    line = _wait_status(page, image, RUN_LINE + "test: nothing charged" + LANDED)
     assert re.match(RUN_LINE, line).group(1) != first  # a new take is a new run
     _set(page, image, take=0)
     _queue(page)
-    line = _wait_status(page, image, RUN_LINE + "reused an earlier take, no new charge$")
+    line = _wait_status(page, image, RUN_LINE + "reused an earlier take, no new charge" + LANDED)
     assert re.match(RUN_LINE, line).group(1) == first
     _one_status_line(page, image)
     assert _width(page, image) == run_graph["width"]
@@ -464,9 +465,9 @@ def test_submit_mode_says_where_the_run_is(page: Any, run_graph: dict[str, int])
 
 def test_load_asset_and_find_assets_return_a_stub_asset(page: Any) -> None:
     _clear(page)
-    # The oldest image, so the picker's newest is another asset: two Load Assets of one asset at
-    # once can collide on Windows (download_file's os.replace onto a file the other has open).
-    find = _add(page, "ZeroGenFindAssets", (80, 160), type="image", sort="oldest", count=1)
+    # The newest image, which the picker below lists first: two Load Assets of one asset, which
+    # ComfyUI runs at once.
+    find = _add(page, "ZeroGenFindAssets", (80, 160), type="image", count=1)
     load = _add(page, "ZeroGenLoadAsset", (480, 160))
     name = _add(page, "PreviewAny", (880, 160))
     _connect(page, find, "assets", load, "asset")
@@ -485,7 +486,7 @@ def test_load_asset_and_find_assets_return_a_stub_asset(page: Any) -> None:
     _queue(page)
     assert _wait_status(page, find, r"^ZeroGen: found 1$")
     assert _wait_status(page, picked, r"^ZeroGen: loaded ") == f"ZeroGen: loaded {asset_id}"
-    assert _wait_status(page, load, r"^ZeroGen: loaded ")
+    assert _wait_status(page, load, r"^ZeroGen: loaded ") == f"ZeroGen: loaded {asset_id}"
     for node in (find, load, picked):
         _one_status_line(page, node)
     # Find Assets shows no preview, so it keeps its size; a node with an image preview grows
