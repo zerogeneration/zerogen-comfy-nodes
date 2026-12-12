@@ -83,7 +83,8 @@ def _take() -> io.Int.Input:
         control_after_generate=io.ControlAfterGenerate.increment,
         tooltip=(
             "Counts up each queue to make a new take; the same take reuses its result. The "
-            "seed, for models that take one."
+            "seed, for models that take one. ComfyUI counts up when it queues, so during a run "
+            "this shows the next take."
         ),
     )
 
