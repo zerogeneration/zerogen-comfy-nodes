@@ -310,8 +310,8 @@ class Account:
         sign-in server didn't confirm, after forgetting it anyway."""
         await asyncio.to_thread(self.credentials.forget_api_key, user)
         await asyncio.to_thread(self.credentials.set_organization, user, None)
-        self.changed(user)
         warning = await asyncio.to_thread(self._end_sign_in, user)
+        self.changed(user)  # after the sign-in is gone, so nothing cached can still use it
         summary = await self.summary(user, fresh=True)
         return {**summary, "warning": warning} if warning else summary
 

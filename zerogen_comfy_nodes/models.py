@@ -88,7 +88,10 @@ class ModelCatalog:
             listed = client.models.list(capability=capability, limit=PAGE_SIZE)
             models = [_describe(model) async for model in listed]
         with self._lock:
-            if self._generation.get(user, 0) == generation:  # the credential didn't change
+            # Only the latest load for the key keeps its result: not one from before the
+            # credential changed, nor one a Refresh replaced.
+            latest = self._loading.get((user, capability)) is asyncio.current_task()
+            if latest and self._generation.get(user, 0) == generation:
                 self._cache[(user, capability)] = (time.time(), models)
         return models
 

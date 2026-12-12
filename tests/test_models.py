@@ -1,12 +1,16 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
+from collections.abc import AsyncIterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from tests.support import TEST_KEY, wait_for_sign_in
 from zerogen_comfy_nodes import models
+from zerogen_comfy_nodes import stub as stub_module
 from zerogen_comfy_nodes.account import Account
 from zerogen_comfy_nodes.clients import ClientFactory, NotSignedIn
 from zerogen_comfy_nodes.credentials import CredentialStore
@@ -144,3 +148,40 @@ def test_account_changes_reach_listeners(account: Account) -> None:
 
     asyncio.run(scenario())
     assert changed == ["alice_1", "alice_1"]
+
+
+def test_a_load_a_refresh_replaced_can_t_overwrite_it(
+    factory: ClientFactory,
+    credentials: CredentialStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    credentials.store_api_key("default", TEST_KEY)
+    catalog = ModelCatalog(factory)
+    session = factory.session
+    sessions = 0
+
+    async def scenario() -> None:
+        gate = asyncio.Event()
+
+        @contextlib.asynccontextmanager
+        async def slow_first(user: str | None, **options: Any) -> AsyncIterator[Any]:
+            nonlocal sessions
+            sessions += 1
+            first = sessions == 1
+            async with session(user, **options) as client:
+                yield client
+            if first:
+                await gate.wait()  # the first load has read the catalog, and ends last
+
+        monkeypatch.setattr(factory, "session", slow_first)
+        stale = asyncio.ensure_future(catalog.list("default", "image"))
+        await asyncio.sleep(0.05)
+        monkeypatch.setattr(stub_module, "CATALOG", stub_module.CATALOG[:1])
+        fresh = await catalog.list("default", "image", fresh=True)
+        assert [m["id"] for m in fresh["models"]] == ["stub/still-1/generate"]
+        gate.set()
+        await stale
+        cached = await catalog.list("default", "image")
+        assert [m["id"] for m in cached["models"]] == ["stub/still-1/generate"]
+
+    asyncio.run(scenario())
