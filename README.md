@@ -160,3 +160,11 @@ server that the real SDK talks to. Start ComfyUI with
 ComfyUI checkout whose requirements are installed in the same Python. CI runs
 it on the oldest ComfyUI the pack supports (`requires-comfyui` in
 `pyproject.toml`) and on the latest release.
+
+`python -m pytest tests/comfyui -m browser` drives ComfyUI's own front end
+with Playwright on the same stub: install `playwright` and run
+`python -m playwright install chromium` first. `COMFYUI_PYTHON` names
+ComfyUI's Python when it isn't this one, and `ZEROGEN_BROWSER_ARTIFACTS` a
+folder for a trace and screenshots when a test fails. CI runs it on the oldest
+ComfyUI, the latest release, the latest release with the newest front end on
+PyPI, and ComfyUI's master branch, where a failure doesn't fail the build.

@@ -1,0 +1,447 @@
+"""The pack in ComfyUI's own front end, driven by Playwright, on the offline stub.
+
+Runs only with `COMFYUI_DIR` set (see `server.py`) and Playwright's Chromium installed. CI runs it
+on the oldest ComfyUI the pack supports, the latest release, the latest release with the newest
+front end, and ComfyUI's master branch. The tests share one ComfyUI and one page, and run in
+order: each builds on the runs before it. They check widget values and the text the pack shows,
+never pixels.
+
+`ZEROGEN_BROWSER_ARTIFACTS` names a folder for a trace and a screenshot when a test fails.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import time
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+
+pytestmark = pytest.mark.browser
+
+if not os.environ.get("COMFYUI_DIR"):
+    pytest.skip("set COMFYUI_DIR to run the pack in ComfyUI", allow_module_level=True)
+
+playwright = pytest.importorskip("playwright.sync_api")
+
+from tests.comfyui.server import Comfy, run_comfyui  # noqa: E402
+
+MODEL = "stub/still-1/generate"
+RUN_SECONDS = 60
+VIEWPORT = {"width": 1600, "height": 1000}
+
+# Settings that keep first-run panels, badges and the Vue node renderer out of the way: the pack
+# draws on the classic canvas, and the tests find widgets there.
+SETTINGS = {
+    "Comfy.TutorialCompleted": True,
+    "Comfy.VueNodes.Enabled": False,
+    "Comfy.Minimap.Visible": False,
+    "Comfy.RightSidePanel.IsOpen": False,
+    "Comfy.Notification.ShowVersionUpdates": False,
+    "Comfy.Workflow.ShowMissingModelsWarning": False,
+    "Comfy.NodeBadge.NodeSourceBadgeMode": "None",
+    "Comfy.NodeBadge.NodeIdBadgeMode": "None",
+}
+
+HELPERS = (Path(__file__).parent / "page_helpers.js").read_text(encoding="utf-8")
+
+
+@pytest.fixture(scope="module")
+def comfy(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Comfy]:
+    with run_comfyui(tmp_path_factory.mktemp("comfy"), multi_user=False, probe=False) as comfy:
+        with comfy.http() as http:
+            for key, value in SETTINGS.items():
+                http.post(f"/api/settings/{key}", json=value).raise_for_status()
+            _sign_in(http)
+        yield comfy
+
+
+def _sign_in(http: httpx.Client) -> None:
+    started = http.post("/zerogen/signin/start", json={"test": True}).json()
+    deadline = time.time() + 30
+    while time.time() < deadline:
+        state = http.get("/zerogen/signin/status", params={"id": started["id"]}).json()
+        if state["state"] != "pending":
+            break
+        time.sleep(0.5)
+    assert state["state"] == "signed_in", state
+
+
+@pytest.fixture(scope="module")
+def browser() -> Iterator[Any]:
+    with playwright.sync_playwright() as p:
+        browser = p.chromium.launch()
+        yield browser
+        browser.close()
+
+
+@pytest.fixture(scope="module")
+def context(browser: Any) -> Iterator[Any]:
+    context = browser.new_context(viewport=VIEWPORT)
+    artifacts = os.environ.get("ZEROGEN_BROWSER_ARTIFACTS")
+    if artifacts:
+        context.tracing.start(screenshots=True, snapshots=True)
+    context.zerogen_failed = False
+    yield context
+    if artifacts and context.zerogen_failed:
+        Path(artifacts).mkdir(parents=True, exist_ok=True)
+        context.tracing.stop(path=str(Path(artifacts) / "trace.zip"))
+    elif artifacts:
+        context.tracing.stop()
+    context.close()
+
+
+@pytest.fixture(scope="module")
+def page(comfy: Comfy, context: Any) -> Iterator[Any]:
+    page = context.new_page()
+    errors: list[str] = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    _open(page, comfy)
+    page.zerogen_errors = errors
+    yield page
+
+
+@pytest.fixture(autouse=True)
+def _keep_evidence(request: pytest.FixtureRequest, context: Any) -> Iterator[None]:
+    yield
+    report = getattr(request.node, "rep_call", None)
+    if report is not None and report.failed:
+        context.zerogen_failed = True
+        artifacts = os.environ.get("ZEROGEN_BROWSER_ARTIFACTS")
+        if artifacts and context.pages:
+            Path(artifacts).mkdir(parents=True, exist_ok=True)
+            context.pages[0].screenshot(path=str(Path(artifacts) / f"{request.node.name}.png"))
+
+
+def _open(page: Any, comfy: Comfy) -> None:
+    page.goto(comfy.url, wait_until="domcontentloaded")
+    page.wait_for_function("() => window.app?.graph && window.LiteGraph", timeout=120_000)
+    page.wait_for_function(
+        "() => LiteGraph.registered_node_types?.ZeroGenImage !== undefined", timeout=60_000
+    )
+    page.add_script_tag(content=HELPERS)
+    _clear(page)
+
+
+def _clear(page: Any) -> None:
+    page.evaluate(
+        """() => {
+          app.graph.clear();
+          app.canvas.ds.offset = [0, 0];
+          app.canvas.ds.scale = 1;
+          app.graph.setDirtyCanvas(true, true);
+        }"""
+    )
+
+
+def _add(page: Any, kind: str, pos: tuple[int, int], **values: Any) -> int:
+    return page.evaluate("([t, p, v]) => zg.add(t, p, v)", [kind, list(pos), values])
+
+
+def _connect(page: Any, source: int, output: str | int, target: int, name: str) -> None:
+    page.evaluate("([a, o, b, i]) => zg.connect(a, o, b, i)", [source, output, target, name])
+
+
+def _set(page: Any, node: int, **values: Any) -> None:
+    page.evaluate(
+        """([id, values]) => {
+          const node = zg.node(id);
+          for (const [name, value] of Object.entries(values)) {
+            const w = zg.widget(node, name);
+            w.value = value;
+            w.callback?.(value);
+          }
+          app.graph.setDirtyCanvas(true, true);
+        }""",
+        [node, values],
+    )
+
+
+def _value(page: Any, node: int, name: str) -> Any:
+    return page.evaluate("([id, n]) => zg.widget(zg.node(id), n).value", [node, name])
+
+
+def _status(page: Any, node: int) -> str | None:
+    return page.evaluate("(id) => zg.node(id).zerogenLine.status", node)
+
+
+def _size(page: Any, node: int) -> list[float]:
+    return page.evaluate("(id) => [...zg.node(id).size]", node)
+
+
+def _sizes(page: Any, nodes: dict[str, int]) -> dict[str, list[float]]:
+    return {key: _size(page, node) for key, node in nodes.items()}
+
+
+def _width(page: Any, node: int) -> float:
+    return page.evaluate("(id) => zg.node(id).size[0]", node)
+
+
+def _settle(page: Any) -> None:
+    """Lets the quote, the button labels and a frame or two catch up."""
+    page.wait_for_timeout(2_500)
+    page.evaluate("() => app.canvas.draw(true, true)")
+
+
+def _one_status_line(page: Any, node: int) -> None:
+    """The pack's own line, once, and none of the text box ComfyUI's progress text adds."""
+    names = page.evaluate("(id) => zg.node(id).widgets.map((w) => w.name)", node)
+    assert names.count("zerogen_status") == 1, names
+    assert "$$node-text-preview" not in names, names
+
+
+def _press_button(page: Any, node: int, name: str, opens: Any) -> None:
+    """Clicks a button widget where it's drawn on the canvas, as a person would, until `opens`
+    shows: the canvas can miss a click while it settles after a change."""
+    for _ in range(3):
+        page.evaluate("() => app.canvas.draw(true, true)")
+        page.wait_for_function(
+            "([id, n]) => zg.widget(zg.node(id), n).last_y !== undefined", arg=[node, name]
+        )
+        x, y = page.evaluate("([id, n]) => zg.point(id, n)", [node, name])
+        page.mouse.move(x, y)
+        page.mouse.click(x, y, delay=50)
+        try:
+            opens.wait_for(timeout=3_000)
+            return
+        except playwright.TimeoutError:
+            pass
+    opens.wait_for(timeout=1)
+
+
+def _queue(page: Any) -> dict[str, Any]:
+    """Presses Run and waits for the prompt to end; returns how it ended."""
+    before = page.evaluate("() => zg.ended.length")
+    page.get_by_test_id("queue-button").click()
+    page.wait_for_function("(n) => zg.ended.length > n", arg=before, timeout=RUN_SECONDS * 1000)
+    ended = page.evaluate("() => zg.ended[zg.ended.length - 1]")
+    detail = ended["detail"] or {}
+    assert ended["type"] == "execution_success", (
+        f"{ended['type']} in {detail.get('node_type')}: {detail.get('exception_message')}"
+    )
+    return ended
+
+
+def _wait_status(page: Any, node: int, pattern: str) -> str:
+    page.wait_for_function(
+        "([id, p]) => new RegExp(p).test(zg.node(id).zerogenLine.status ?? '')",
+        arg=[node, pattern],
+        timeout=10_000,
+    )
+    return _status(page, node)
+
+
+RUN_LINE = r"^ZeroGen: (\S+) · succeeded · 1 of 1 outputs · "
+
+
+def test_the_pack_nodes_appear(page: Any) -> None:
+    registered = page.evaluate(
+        "() => Object.keys(LiteGraph.registered_node_types).filter((t) => t.startsWith('ZeroGen'))"
+    )
+    assert set(registered) >= {
+        "ZeroGenImage",
+        "ZeroGenVideo",
+        "ZeroGenLoadAsset",
+        "ZeroGenFindAssets",
+        "ZeroGenSaveToLibrary",
+        "ZeroGenOrganize",
+    }
+    # Node search, as a person adds one.
+    canvas = page.locator("canvas#graph-canvas")
+    box = canvas.bounding_box()
+    at = (box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+    search = page.get_by_placeholder(re.compile("node", re.IGNORECASE)).first
+    for _ in range(3):
+        # Two clicks a moment apart: the canvas misses some of Playwright's instant dblclick.
+        page.mouse.move(*at)
+        page.mouse.down()
+        page.mouse.up()
+        page.wait_for_timeout(80)
+        page.mouse.down()
+        page.mouse.up()
+        try:
+            search.wait_for(timeout=3_000)
+            break
+        except playwright.TimeoutError:
+            page.keyboard.press("Escape")
+    search.click()
+    page.keyboard.type("ZeroGen Image", delay=20)
+    page.wait_for_timeout(1_000)
+    page.keyboard.press("Enter")
+    page.wait_for_function("() => app.graph._nodes.some((n) => n.type === 'ZeroGenImage')")
+    search.wait_for(state="hidden")
+    _clear(page)
+
+
+def test_the_model_picker_fills_the_model_id(page: Any) -> None:
+    image = _add(page, "ZeroGenImage", (80, 160), prompt="a lighthouse at dusk")
+    search = page.get_by_role("textbox", name="Search models")
+    _press_button(page, image, "Pick model…", search)
+    page.get_by_role("listbox", name="Models").get_by_role("option").first.wait_for()
+    search.fill("still-1/generate")
+    search.press("Enter")
+    assert _value(page, image, "model_id") == MODEL
+    page.wait_for_function(
+        "(id) => zg.node(id).zerogenQuote.text === 'Test: no charge'", arg=image, timeout=10_000
+    )
+    _clear(page)
+
+
+def test_saved_values_stay_in_place_around_picker_buttons(page: Any, comfy: Comfy) -> None:
+    """A picker button between widgets must not shift the values after it, through a save and
+    a reload, on every front end (ComfyUI 0.18.1's saved values at widget indexes)."""
+    image = _add(page, "ZeroGenImage", (80, 160))
+    load = _add(page, "ZeroGenLoadAsset", (520, 160))
+    find = _add(page, "ZeroGenFindAssets", (900, 160))
+    _set(
+        page,
+        image,
+        model_id="stub/still-1/edit",
+        prompt="a lighthouse",
+        aspect_ratio="16:9",
+        resolution="2K",
+        count=2,
+        take=7,
+        settings='{"parameters": {"steps": 4}}',
+        project="proj_saved",
+        folder="SH010/stills",
+        mode="submit",
+    )
+    _set(page, load, asset_id="asset_saved")
+    _set(
+        page,
+        find,
+        project="proj_find",
+        folder="SH010/plates",
+        labels="hero",
+        favorite="favorites",
+        type="image",
+        name="plate",
+        sort="oldest",
+        count=3,
+        index=2,
+        as_list=True,
+    )
+    nodes = {"image": image, "load": load, "find": find}
+    made = _sizes(page, nodes)
+    _settle(page)
+    assert _sizes(page, nodes) == made  # each node has room for its line from the start
+    before = {key: page.evaluate("(id) => zg.values(id)", node) for key, node in nodes.items()}
+    saved = page.evaluate("() => JSON.stringify(app.graph.serialize())")
+    prompt = page.evaluate("async () => (await app.graphToPrompt()).output")
+    for node in prompt.values():
+        assert not any("…" in name for name in node["inputs"]), node  # no button in the prompt
+    _clear(page)
+    page.reload(wait_until="domcontentloaded")
+    _open(page, comfy)
+    page.evaluate("(saved) => app.loadGraphData(JSON.parse(saved))", saved)
+    after = {key: page.evaluate("(id) => zg.values(id)", node) for key, node in nodes.items()}
+    assert after == before
+    assert after["image"]["prompt"] == "a lighthouse" and after["image"]["take"] == 7
+    _settle(page)
+    assert _sizes(page, nodes) == made
+    _clear(page)
+
+
+@pytest.fixture(scope="module")
+def run_graph(page: Any) -> dict[str, int]:
+    _clear(page)
+    image = _add(
+        page,
+        "ZeroGenImage",
+        (80, 160),
+        model_id=MODEL,
+        prompt="a lighthouse at dusk",
+        settings="",
+        take=0,
+    )
+    _set(page, image, control_after_generate="fixed")
+    preview = _add(page, "PreviewImage", (560, 160))
+    _connect(page, image, "images", preview, "images")
+    _settle(page)
+    return {"image": image, "preview": preview, "width": _width(page, image)}
+
+
+def test_an_image_run_finishes_with_its_image_in_preview(
+    page: Any, run_graph: dict[str, int]
+) -> None:
+    image, preview = run_graph["image"], run_graph["preview"]
+    _queue(page)
+    line = _wait_status(page, image, RUN_LINE + "test: nothing charged$")
+    run_graph["first_run"] = re.match(RUN_LINE, line).group(1)
+    _one_status_line(page, image)
+    assert _width(page, image) == run_graph["width"]
+    assert page.evaluate("(id) => zg.executed[String(id)]?.images?.length", preview) == 1
+    page.wait_for_function("(id) => zg.node(id).imgs?.length === 1", arg=preview)
+
+
+def test_the_same_take_is_reused(page: Any, run_graph: dict[str, int]) -> None:
+    image = run_graph["image"]
+    first = run_graph["first_run"]
+    _set(page, image, take=1)
+    _queue(page)
+    line = _wait_status(page, image, RUN_LINE + "test: nothing charged$")
+    assert re.match(RUN_LINE, line).group(1) != first  # a new take is a new run
+    _set(page, image, take=0)
+    _queue(page)
+    line = _wait_status(page, image, RUN_LINE + "reused an earlier take, no new charge$")
+    assert re.match(RUN_LINE, line).group(1) == first
+    _one_status_line(page, image)
+    assert _width(page, image) == run_graph["width"]
+
+
+def test_submit_mode_says_where_the_run_is(page: Any, run_graph: dict[str, int]) -> None:
+    image = run_graph["image"]
+    _set(page, image, mode="submit", take=2)
+    _queue(page)
+    line = _wait_status(page, image, r"; it(?:'s in| lands in) ")
+    assert line.startswith("ZeroGen: ") and run_graph["first_run"] not in line
+    if " lands in " in line:
+        assert line.endswith(", and Cancel leaves it running")
+    _one_status_line(page, image)
+    assert _width(page, image) == run_graph["width"]
+
+
+def test_load_asset_and_find_assets_return_a_stub_asset(page: Any) -> None:
+    _clear(page)
+    # The oldest image, so the picker's newest is another asset: two Load Assets of one asset at
+    # once can collide on Windows (download_file's os.replace onto a file the other has open).
+    find = _add(page, "ZeroGenFindAssets", (80, 160), type="image", sort="oldest", count=1)
+    load = _add(page, "ZeroGenLoadAsset", (480, 160))
+    name = _add(page, "PreviewAny", (880, 160))
+    _connect(page, find, "assets", load, "asset")
+    _connect(page, load, "name", name, "source")
+    # A second Load Asset, filled with the asset picker, feeding a Preview Image.
+    picked = _add(page, "ZeroGenLoadAsset", (480, 560))
+    preview = _add(page, "PreviewImage", (880, 560))
+    _connect(page, picked, "image", preview, "images")
+    _press_button(page, picked, "Pick asset…", page.get_by_role("textbox", name="Search assets"))
+    page.get_by_role("listbox", name="Assets").get_by_role("option").first.click()
+    asset_id = _value(page, picked, "asset_id")
+    assert asset_id
+    _settle(page)
+    find_size = _size(page, find)
+    widths = {node: _width(page, node) for node in (load, picked)}
+    _queue(page)
+    assert _wait_status(page, find, r"^ZeroGen: found 1$")
+    assert _wait_status(page, picked, r"^ZeroGen: loaded ") == f"ZeroGen: loaded {asset_id}"
+    assert _wait_status(page, load, r"^ZeroGen: loaded ")
+    for node in (find, load, picked):
+        _one_status_line(page, node)
+    # Find Assets shows no preview, so it keeps its size; a node with an image preview grows
+    # downwards for it, as ComfyUI's own nodes do, but not sideways.
+    assert _size(page, find) == find_size
+    assert {node: _width(page, node) for node in widths} == widths
+    assert page.evaluate("(id) => zg.executed[String(id)]?.text?.[0]", name)
+    assert page.evaluate("(id) => zg.executed[String(id)]?.images?.length", load) == 1
+    assert page.evaluate("(id) => zg.executed[String(id)]?.images?.length", preview) == 1
+    page.wait_for_function("(id) => zg.node(id).imgs?.length === 1", arg=preview)
+
+
+def test_the_page_threw_nothing(page: Any) -> None:
+    errors = [e for e in page.zerogen_errors if "zerogen" in e.lower()]
+    assert errors == []

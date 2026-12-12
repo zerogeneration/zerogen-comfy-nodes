@@ -63,3 +63,48 @@ jobs:
       - run: python -m pytest tests/comfyui -m comfyui
         env:
           COMFYUI_DIR: ${{ runner.temp }}/ComfyUI
+
+  browser:
+    name: In the browser, ComfyUI ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    continue-on-error: ${{ matrix.comfyui == 'master' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: v0.18.1, id: v0.18.1, comfyui: v0.18.1, python: "3.12", frontend: pinned }
+          - { name: latest, id: latest, comfyui: latest, python: "3.13", frontend: pinned }
+          - { name: latest with the newest front end, id: newest-frontend, comfyui: latest, python: "3.13", frontend: newest }
+          - { name: master, id: master, comfyui: master, python: "3.13", frontend: pinned }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Find the ComfyUI release
+        id: release
+        run: |
+          tag="${{ matrix.comfyui }}"
+          if [ "$tag" = latest ]; then
+            tag=$(git ls-remote --tags --refs https://github.com/Comfy-Org/ComfyUI.git 'v*' \
+              | sed 's|.*refs/tags/||' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "ComfyUI $tag"
+      - run: git clone --depth 1 --branch "${{ steps.release.outputs.tag }}" https://github.com/Comfy-Org/ComfyUI.git "$RUNNER_TEMP/ComfyUI"
+      - run: python -m pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cpu
+      - run: python -m pip install -r "$RUNNER_TEMP/ComfyUI/requirements.txt" -r requirements.txt "pytest>=8.3" playwright
+      - if: matrix.frontend == 'newest'
+        run: python -m pip install --upgrade comfyui-frontend-package
+      - run: python -m pip show comfyui-frontend-package | head -2
+      - run: python -m playwright install --with-deps chromium
+      - run: python -m pytest tests/comfyui -m browser
+        env:
+          COMFYUI_DIR: ${{ runner.temp }}/ComfyUI
+          ZEROGEN_BROWSER_ARTIFACTS: ${{ runner.temp }}/browser
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-${{ matrix.id }}
+          path: ${{ runner.temp }}/browser
+          if-no-files-found: ignore

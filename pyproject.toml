@@ -34,7 +34,10 @@ dev = [
 testpaths = ["tests"]
 addopts = "--import-mode=importlib -p tests.collect_root"
 pythonpath = ["."]
-markers = ["comfyui: starts a real ComfyUI; needs COMFYUI_DIR"]
+markers = [
+    "comfyui: starts a real ComfyUI; needs COMFYUI_DIR",
+    "browser: drives ComfyUI's front end with Playwright; needs COMFYUI_DIR",
+]
 
 [tool.ruff]
 line-length = 100
