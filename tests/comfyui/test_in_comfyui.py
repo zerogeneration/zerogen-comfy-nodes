@@ -512,15 +512,6 @@ def _find(**inputs: Any) -> dict[str, Any]:
     return {"class_type": "ZeroGenFindAssets", "inputs": {**values, **inputs}}
 
 
-def _cached(done: dict[str, Any]) -> set[str]:
-    return {
-        node
-        for event, data in done["status"]["messages"]
-        if event == "execution_cached"
-        for node in data["nodes"]
-    }
-
-
 def test_found_assets_load_and_rerun_only_when_the_library_changes(comfy: Comfy) -> None:
     kai = _new_user(comfy, "kai")
     with comfy.http(kai) as http:
@@ -544,12 +535,19 @@ def test_found_assets_load_and_rerun_only_when_the_library_changes(comfy: Comfy)
     assert len(done["outputs"]["3"]["images"]) == 1
     assert len(done["outputs"]["7"]["images"]) == 8  # the stub's one second at 8 frames a second
     again = _run(comfy, kai, graph)
-    assert {"1", "2", "3", "4", "5", "6", "7"} <= _cached(again)
+    assert {"1", "2", "3", "4", "5", "6", "7"} <= set(_cached(again))
     another = made["1"] | {"inputs": made["1"]["inputs"] | {"take": 2}}
     assert _run(comfy, kai, {"1": another})["status"]["status_str"] == "success"
     changed = _run(comfy, kai, graph)
     assert changed["status"]["status_str"] == "success", changed["status"]
-    assert {"1", "2", "3"}.isdisjoint(_cached(changed)) and {"4", "5"} <= _cached(changed)
+    assert {"1", "2", "3"}.isdisjoint(_cached(changed)) and {"4", "5"} <= set(_cached(changed))
+    # Another user searches and loads afresh, so their access is checked.
+    lou = _new_user(comfy, "lou")
+    with comfy.http(lou) as http:
+        http.post("/zerogen/key", json={"api_key": TEST_KEY}).raise_for_status()
+    theirs = _run(comfy, lou, graph)
+    assert theirs["status"]["status_str"] == "success", theirs["status"]
+    assert {"1", "2", "4", "5"}.isdisjoint(_cached(theirs))
     nothing = _run(comfy, kai, {"1": _find(name="nothing like it"), "2": graph["2"]})
     assert nothing["status"]["status_str"] == "error"
     assert "No ZeroGen asset matches" in str(nothing["status"]["messages"])

@@ -375,6 +375,11 @@ class ZeroGenLoadAsset(io.ComfyNode):
         )
 
     @classmethod
+    def fingerprint_inputs(cls, **inputs: Any) -> str:
+        # Stable for one account: another user or credential loads again, which checks access.
+        return host.fingerprint()
+
+    @classmethod
     def validate_inputs(cls, asset_id: str | None = None) -> bool | str:
         return True if asset_id is None else check_asset_id(asset_id)
 
@@ -510,8 +515,9 @@ class ZeroGenFindAssets(io.ComfyNode):
 
     @classmethod
     async def fingerprint_inputs(cls, **inputs: Any) -> Any:
-        """The IDs found, so what's downstream runs again only when they change. A wired filter
-        is known only when the node runs, so it then runs every queue."""
+        """The IDs found, for the account searching, so what's downstream runs again only when
+        they change. A wired filter is known only when the node runs, so it then runs every
+        queue."""
         if any(inputs.get(name) is None for name in FIND_INPUTS):
             return float("nan")
         values = FindValues(**{name: inputs[name] for name in FIND_INPUTS})
@@ -522,7 +528,7 @@ class ZeroGenFindAssets(io.ComfyNode):
                 found = await find_assets(session, values)
         except Exception:  # the node runs, and says what's wrong
             return float("nan")
-        return [ref.id for ref in found]
+        return [host.fingerprint(), *(ref.id for ref in found)]
 
     @classmethod
     async def execute(cls, **inputs: Any) -> io.NodeOutput:
