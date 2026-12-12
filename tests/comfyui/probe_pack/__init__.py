@@ -1,13 +1,16 @@
 """A test-only ComfyUI pack that reaches into ZeroGen Nodes from inside a running prompt: which
 ComfyUI user queued it, the prompt's shared ZeroGen client, and a model ID input as the run nodes
-declare it. CI loads it beside the pack."""
+declare it, and a route that reads what the stub recorded for declared assets. CI loads it beside
+the pack."""
 
 from __future__ import annotations
 
 import asyncio
 import sys
 
+from aiohttp import web
 from comfy_api.latest import ComfyExtension, io
+from server import PromptServer
 
 
 def _pack_module(name: str):
@@ -175,6 +178,18 @@ class ZeroGenWorkflowProbe(io.ComfyNode):
         )
         report = {"workflow": named, "left_out": left_out}
         return io.NodeOutput(ui={"zerogen_workflow": [report]})
+
+
+@PromptServer.instance.routes.get("/zerogen_probe/declared")
+async def declared(request: web.Request) -> web.Response:
+    """What the stub recorded for each declared asset, by asset ID, as the API reads it back."""
+    stub = _host().pack().backend.stub
+    found = {
+        asset_id: asset.to_json(stub)["declared"]
+        for asset_id, asset in list(stub.assets.items())
+        if asset.declaration
+    }
+    return web.json_response(found)
 
 
 class ProbeExtension(ComfyExtension):

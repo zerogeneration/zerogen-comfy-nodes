@@ -52,7 +52,7 @@ HELPERS = (Path(__file__).parent / "page_helpers.js").read_text(encoding="utf-8"
 
 @pytest.fixture(scope="module")
 def comfy(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Comfy]:
-    with run_comfyui(tmp_path_factory.mktemp("comfy"), multi_user=False, probe=False) as comfy:
+    with run_comfyui(tmp_path_factory.mktemp("comfy"), multi_user=False, probe=True) as comfy:
         with comfy.http() as http:
             for key, value in SETTINGS.items():
                 http.post(f"/api/settings/{key}", json=value).raise_for_status()
@@ -497,6 +497,47 @@ def test_load_asset_and_find_assets_return_a_stub_asset(page: Any) -> None:
     assert page.evaluate("(id) => zg.executed[String(id)]?.images?.length", load) == 1
     assert page.evaluate("(id) => zg.executed[String(id)]?.images?.length", preview) == 1
     page.wait_for_function("(id) => zg.node(id).imgs?.length === 1", arg=preview)
+
+
+def _declared(comfy: Comfy) -> dict[str, Any]:
+    with comfy.http() as http:
+        return http.get("/zerogen_probe/declared").raise_for_status().json()
+
+
+def _frontend(page: Any) -> tuple[int, ...]:
+    version = page.evaluate("() => window.__COMFYUI_FRONTEND_VERSION__ ?? '0'")
+    return tuple(int(part) for part in re.findall(r"\d+", version)[:3])
+
+
+def test_save_to_library_keeps_the_workflow_named_from_the_front_end(
+    page: Any, comfy: Comfy
+) -> None:
+    """The workflow ComfyUI's own front end sends, named from the names it saves (front end 1.49
+    and later): kept, with a credential-named setting blanked. Older front ends save no names,
+    so the record goes without the workflow and the node says to update."""
+    _clear(page)
+    image = _add(page, "EmptyImage", (80, 160), width=64, height=48, batch_size=1, color=255)
+    save = _add(page, "ZeroGenSaveToLibrary", (480, 160), filename_prefix="named-workflow")
+    _connect(page, image, 0, save, "media")
+    keyed = _add(page, "ZeroGenTest_Keyed", (80, 560), prompt="fog at dawn", api_key="sk-pasted")
+    _settle(page)
+    before = set(_declared(comfy))
+    _queue(page)
+    line = _wait_status(page, save, r"^ZeroGen: saved ")
+    (record,) = [value for key, value in _declared(comfy).items() if key not in before]
+    if _frontend(page) < (1, 49):
+        assert line.endswith(
+            "; workflow not saved: update ComfyUI to 0.33.2 or later to save it with the image"
+        ), line
+        assert record.get("workflow") is None
+        return
+    assert line.startswith("ZeroGen: saved 1") and "workflow" not in line, line
+    nodes = {node["id"]: node for node in record["workflow"]["nodes"]}
+    assert nodes[image]["widgets_values_named"]["width"] == 64
+    assert nodes[image]["widgets_values"][:2] == [64, 48]
+    assert nodes[keyed]["widgets_values_named"] == {"prompt": "fog at dawn", "api_key": ""}
+    assert nodes[keyed]["widgets_values"] == ["fog at dawn", ""]
+    assert "sk-pasted" not in str(record["workflow"])
 
 
 def test_the_page_threw_nothing(page: Any) -> None:
