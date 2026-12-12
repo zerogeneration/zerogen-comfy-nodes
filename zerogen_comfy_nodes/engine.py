@@ -181,6 +181,16 @@ def has_ended(run: Any) -> bool:
     return run.ended_at is not None
 
 
+@dataclass
+class _Create:
+    """A create in flight: its body and idempotency key, and whether the last attempt may have
+    started a run, so a Cancel can learn which."""
+
+    body: dict[str, Any]
+    idempotency_key: str
+    sent: bool = False
+
+
 async def run(
     client: AsyncZeroGen,
     request: RunRequest,
@@ -192,6 +202,7 @@ async def run(
     key = request_key(request.body, request.variation)
     entry = journal.get(key) or {}
     run_id: str | None = None
+    create: _Create | None = None
     ended = False
     try:
         if entry.get("run_id") and entry.get("status") in REUSED:
@@ -203,20 +214,38 @@ async def run(
         if entry.get("run_id") and entry.get("status") in IN_FLIGHT:
             run_id = entry["run_id"]
             progress.update("resuming", f"{run_id}, started earlier")
-        else:
-            started = await _create(client, request, key, journal, watch, progress)
-            run_id = started.id
-            journal.started(key, started.id, started.status)
-            progress.from_run(started)
-            if has_ended(started):
+            try:
+                resumed = await _wait(client, run_id, journal, watch, progress)
+            except ZeroGenError as error:
+                if error.status not in (403, 404):
+                    raise
+                # Another organization's now, or gone: create afresh, as a reuse does.
+                journal.forget(key)
+                run_id = None
+            else:
                 ended = True
-                return RunResult(started, reused=False)
+                return RunResult(resumed, reused=False)
+        create = _Create(
+            body={**request.body, "maxCostMicroUsd": request.cap_micro_usd},
+            idempotency_key=journal.begin(key, request.body["model"]),
+        )
+        started = await _create(client, request, create, key, journal, watch, progress)
+        run_id = started.id
+        journal.started(key, started.id, started.status)
+        progress.from_run(started)
+        if has_ended(started):
+            ended = True
+            return RunResult(started, reused=False)
         ended_run = await _wait(client, run_id, journal, watch, progress)
         ended = True
         return RunResult(ended_run, reused=False)
     except BaseException as error:
-        if run_id and not ended and isinstance(error, watch.interrupts):
-            await _on_cancel(client, run_id, request.on_cancel, journal, progress)
+        if not ended and isinstance(error, watch.interrupts):
+            uncertain = run_id is None and create is not None and create.sent
+            if uncertain and request.on_cancel == "cancel":
+                run_id = await _recover(client, create, key, journal)
+            if run_id:
+                await _on_cancel(client, run_id, request.on_cancel, journal, progress)
         raise
 
 
@@ -233,22 +262,23 @@ async def _reuse(client: AsyncZeroGen, run_id: str, watch: Watcher, progress: Pr
 async def _create(
     client: AsyncZeroGen,
     request: RunRequest,
+    create: _Create,
     key: str,
     journal: Journal,
     watch: Watcher,
     progress: Progress,
 ) -> Any:
-    idempotency_key = journal.begin(key, request.body["model"])
-    body = {**request.body, "maxCostMicroUsd": request.cap_micro_usd}
     waiting_since: float | None = None
     failures = 0
     while True:
         progress.update("starting", f"cap {usd(request.cap_micro_usd)}")
         try:
-            # Not held with `wait`: a Cancel during a held create would leave a run going whose
-            # ID the node never learned, so it couldn't cancel it.
+            # Not held with `wait`, so a Cancel finds out the run's ID soon after it starts.
+            create.sent = True
             return await watch(
-                client.runs.create(body, idempotency_key=idempotency_key, max_retries=0)
+                client.runs.create(
+                    create.body, idempotency_key=create.idempotency_key, max_retries=0
+                )
             )
         except TRANSIENT as error:
             # The create may have started a run; the same key gets it back.
@@ -260,6 +290,7 @@ async def _create(
             await watch.sleep(delay)
         except ZeroGenError as error:
             if error.status == 429:
+                create.sent = False  # refused: this attempt started nothing
                 waiting_since = waiting_since or time.monotonic()
                 if time.monotonic() - waiting_since > SLOT_WAIT_SECONDS:
                     raise
@@ -328,6 +359,26 @@ async def _wait(
         journal.status(run_id, current.status)
         if has_ended(current):
             return current
+
+
+async def _recover(client: AsyncZeroGen, create: _Create, key: str, journal: Journal) -> str | None:
+    """On a Cancel while a create was out, or between its retries: the API may have started the
+    run without the node learning its ID. Its idempotency key returns that run, or starts the
+    run, which the caller then cancels, so no run goes on unseen and charging."""
+    try:
+        started = await asyncio.shield(
+            asyncio.wait_for(
+                client.runs.create(
+                    create.body, idempotency_key=create.idempotency_key, max_retries=0
+                ),
+                CANCEL_SECONDS,
+            )
+        )
+    except BaseException as error:  # report it; the interrupt still propagates
+        log.warning("ZeroGen Nodes: couldn't find the run a cancelled create started: %s", error)
+        return None
+    journal.started(key, started.id, started.status)
+    return None if has_ended(started) else started.id
 
 
 async def _on_cancel(

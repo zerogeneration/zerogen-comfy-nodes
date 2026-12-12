@@ -271,3 +271,40 @@ def test_progress_reads_well() -> None:
     progress.update("running", "1 of 2 outputs ready")
     progress.money = "quote $0.08"
     assert progress.line() == "ZeroGen: running · 0:00 · 1 of 2 outputs ready · quote $0.08"
+
+
+@pytest.mark.usefixtures("signed_in")
+def test_cancel_after_a_lost_create_response_cancels_the_run_it_started(
+    factory: ClientFactory, journal: Journal, stub: StubApi, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cancel = Cancel()
+    slow = {**IMAGE, "test": {"delaySeconds": 30}}
+    handle = stub.handle
+    lost = {"count": 0}
+
+    def lose_the_first_answer(request: httpx.Request) -> Any:
+        reply = handle(request)
+        if request.method == "POST" and request.url.path == "/v1/runs" and not lost["count"]:
+            lost["count"] += 1
+            cancel.pressed = True  # pressed while the node retries the create
+            raise httpx.ConnectError("the answer never came")
+        return reply
+
+    monkeypatch.setattr(stub, "handle", lose_the_first_answer)
+    with pytest.raises(Interrupted):
+        go(factory, journal, request(slow), cancel=cancel)
+    (run,) = stub.runs.values()
+    assert run.cancelled is not None
+    assert journal.get(request_key(slow, 1))["status"] == "cancelled"
+
+
+@pytest.mark.usefixtures("signed_in")
+def test_a_run_in_flight_that_s_out_of_reach_is_created_afresh(
+    factory: ClientFactory, journal: Journal, stub: StubApi
+) -> None:
+    key = request_key(IMAGE, 1)
+    journal.begin(key, IMAGE["model"])
+    journal.started(key, "run_elsewhere", "running")  # say, in an organization left since
+    result = go(factory, journal, request())
+    assert result.run.status == "succeeded" and result.run.id != "run_elsewhere"
+    assert journal.get(key)["run_id"] == result.run.id
