@@ -44,8 +44,8 @@ These changes replace the body where they differ.
    generate", set to **increment** by default.
    - Queue and batch count then make new takes, each priced by the quote line
      and bounded by the cap.
-   - Where a model takes `parameters.seed` (gap 13, shipped), `take`
-     sets the seed.
+   - Where a model takes a seed (gap 13, shipped), `take` sets `seed`
+     at the top level of the run request.
    - The journal still reuses a result after a crash or restart for the same
      take, and the node says when it reused one.
    - This replaces decision 5's "fixed".
