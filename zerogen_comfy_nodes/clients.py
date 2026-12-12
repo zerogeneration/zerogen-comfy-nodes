@@ -39,30 +39,33 @@ class ClientFactory:
         self.backend = backend
         self.credentials = credentials
 
-    def options(self, user: str) -> dict[str, Any]:
-        """The `AsyncZeroGen` arguments for `user`'s credential. Reads files; call it off the
-        event loop."""
+    def options(self, user: str, *, chosen_organization: bool = True) -> dict[str, Any]:
+        """The `AsyncZeroGen` arguments for `user`'s credential: a sign-in acts in the
+        organization the user chose, unless `chosen_organization` is False. Reads files; call it
+        off the event loop."""
         kind = self.credentials.kind(user)
         if kind in ("env", "api_key"):
             return self._options(api_key=self.credentials.read_api_key(user))
         if kind == "signin":
+            organization = self.credentials.organization(user) if chosen_organization else None
             return self._options(
-                token_store=self.credentials.token_store(user),
-                organization=self.credentials.organization(user),
+                token_store=self.credentials.token_store(user), organization=organization
             )
         raise NotSignedIn()
 
     def _options(self, **credential: Any) -> dict[str, Any]:
         return {"base_url": self.backend.base_url, "user_agent": USER_AGENT, **credential}
 
-    def new(self, user: str | None, *, api_key: str | None = None) -> AsyncZeroGen:
+    def new(
+        self, user: str | None, *, api_key: str | None = None, chosen_organization: bool = True
+    ) -> AsyncZeroGen:
         """A client for `user`'s credential, or for `api_key` alone, sending through its own
         HTTP client. Close it with `close`. Blocking: it reads the credential and loads TLS
         settings, about 0.4 s."""
         if api_key is not None:
             options = self._options(api_key=api_key)
         elif user is not None:
-            options = self.options(user)
+            options = self.options(user, chosen_organization=chosen_organization)
         else:
             raise NotSignedIn()
         http = self.backend.async_http()
@@ -75,10 +78,12 @@ class ClientFactory:
 
     @contextlib.asynccontextmanager
     async def session(
-        self, user: str | None, *, api_key: str | None = None
+        self, user: str | None, *, api_key: str | None = None, chosen_organization: bool = True
     ) -> AsyncIterator[AsyncZeroGen]:
         """A client for one task on the current loop, such as a route's request."""
-        client = await asyncio.to_thread(self.new, user, api_key=api_key)
+        client = await asyncio.to_thread(
+            self.new, user, api_key=api_key, chosen_organization=chosen_organization
+        )
         try:
             yield client
         finally:
@@ -99,8 +104,10 @@ async def close(client: AsyncZeroGen) -> None:
 
 @dataclass
 class _Shared:
-    client: AsyncZeroGen
+    ready: asyncio.Future[AsyncZeroGen]
+    """The client, once the first node to ask has opened it."""
     users: int = 0
+    """Leases held or waiting for `ready`: the client closes when the last one ends."""
 
 
 @dataclass
@@ -113,48 +120,54 @@ class PromptClients:
 
     factory: ClientFactory
     _shared: dict[tuple[str, str], _Shared] = field(default_factory=dict)
-    _opening: dict[tuple[str, str], asyncio.Future[_Shared]] = field(default_factory=dict)
 
     @contextlib.asynccontextmanager
     async def lease(self, prompt_id: str, user: str) -> AsyncIterator[AsyncZeroGen]:
         key = (prompt_id, user)
         shared = await self._acquire(key)
         try:
-            yield shared.client
+            yield shared.ready.result()
         finally:
             # Under an interrupt this runs as the task is cancelled; shield the close so the
             # client isn't left half open.
             await asyncio.shield(self._release(key, shared))
 
     async def _acquire(self, key: tuple[str, str]) -> _Shared:
+        # Each lease counts before it waits, so a lease that ends first can't close the client
+        # under the others.
         shared = self._shared.get(key)
         if shared is None:
-            opening = self._opening.get(key)
-            if opening is None:
-                opening = self._opening[key] = asyncio.get_running_loop().create_future()
-                try:
-                    client = await asyncio.to_thread(self.factory.new, key[1])
-                except BaseException as error:
-                    if isinstance(error, asyncio.CancelledError):
-                        opening.cancel()
-                    else:
-                        opening.set_exception(error)
-                        opening.exception()  # retrieved, so a lone opener logs no warning
-                    raise
-                finally:
-                    del self._opening[key]
-                shared = self._shared[key] = _Shared(client)
-                opening.set_result(shared)
-            else:
-                shared = await asyncio.shield(opening)
+            shared = self._shared[key] = _Shared(asyncio.get_running_loop().create_future())
+            shared.users += 1
+            try:
+                client = await asyncio.to_thread(self.factory.new, key[1])
+            except BaseException as error:
+                del self._shared[key]
+                if isinstance(error, asyncio.CancelledError):
+                    shared.ready.cancel()
+                else:
+                    shared.ready.set_exception(error)
+                    shared.ready.exception()  # retrieved, so a lone opener logs no warning
+                raise
+            shared.ready.set_result(client)
+            return shared
         shared.users += 1
+        try:
+            await asyncio.shield(shared.ready)
+        except BaseException:
+            await asyncio.shield(self._release(key, shared))
+            raise
         return shared
 
     async def _release(self, key: tuple[str, str], shared: _Shared) -> None:
         shared.users -= 1
-        if shared.users == 0 and self._shared.get(key) is shared:
+        if shared.users > 0:
+            return
+        if self._shared.get(key) is shared:
             del self._shared[key]
-            await close(shared.client)
+        ready = shared.ready
+        if ready.done() and not ready.cancelled() and ready.exception() is None:
+            await close(ready.result())
 
     def open_count(self) -> int:
         return len(self._shared)

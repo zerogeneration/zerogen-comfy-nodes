@@ -138,15 +138,28 @@ class Account:
             return {**base, "signed_in": False, "credential": None}
         except (ZeroGenError, LoginError, zerogen.ZeroGenConnectionError) as error:
             code, message = describe(error)
-            return {
+            ended = {
                 **base,
                 "signed_in": False,
                 "credential": kind,
                 "error": {"code": code, "message": message},
             }
+            if code == "organization_not_allowed" and kind == "signin":
+                # The chosen organization is out of reach now: list the ones the sign-in still
+                # reaches, so the person can pick one without signing in again.
+                ended["organizations"] = await self._reachable(user)
+            return ended
         data = {"signed_in": True, "credential": kind, **_describe_me(me)}
         self._summaries[user] = (time.time(), data)
         return {**base, **data}
+
+    async def _reachable(self, user: str) -> list[dict[str, str]]:
+        try:
+            async with self.factory.session(user, chosen_organization=False) as client:
+                me = await client.me()
+        except (NotSignedIn, ZeroGenError, LoginError, zerogen.ZeroGenConnectionError):
+            return []
+        return _describe_me(me)["organizations"]
 
     def forget_summary(self, user: str) -> None:
         self._summaries.pop(user, None)
@@ -183,11 +196,7 @@ class Account:
         session = _SignIn(id=secrets.token_urlsafe(16), user=user, transport=transport)
         with self._lock:
             self._prune()
-            # One sign-in at a time per user: a new one ends the last.
-            for other in self._sign_ins.values():
-                if other.user == user and other.state == "pending":
-                    other.state = "cancelled"
-                    other.transport.stopped.set()
+            self._cancel_pending(user)  # one sign-in at a time per user: a new one ends the last
             self._sign_ins[session.id] = session
         threading.Thread(
             target=self._wait,
@@ -251,6 +260,14 @@ class Account:
                 session.state = "cancelled"
                 session.transport.stopped.set()
 
+    def _cancel_pending(self, user: str) -> None:
+        """Ends the user's sign-ins still waiting for the person, so none can save itself after
+        this. The caller holds `_lock`, which `_wait` saves under."""
+        for session in self._sign_ins.values():
+            if session.user == user and session.state == "pending":
+                session.state = "cancelled"
+                session.transport.stopped.set()
+
     def _prune(self) -> None:
         cutoff = time.time() - _SESSION_SECONDS
         for key in [k for k, s in self._sign_ins.items() if s.started < cutoff]:
@@ -288,8 +305,11 @@ class Account:
         return {**summary, "warning": warning} if warning else summary
 
     def _end_sign_in(self, user: str) -> dict[str, str] | None:
-        """Deletes the user's sign-in and revokes it. Returns what to tell the person when the
+        """Deletes the user's sign-in and revokes it, and ends one still waiting for the person,
+        which would otherwise replace what comes next. Returns what to tell the person when the
         server didn't confirm the revocation."""
+        with self._lock:
+            self._cancel_pending(user)
         try:
             with httpx.Client(transport=self.backend.sync_transport()) as http:
                 zerogen.logout(

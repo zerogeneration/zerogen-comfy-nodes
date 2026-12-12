@@ -21,6 +21,8 @@ import contextlib
 import json
 import os
 import re
+import tempfile
+import threading
 from pathlib import Path
 from typing import Literal
 
@@ -73,7 +75,8 @@ class CredentialStore:
         if env:
             return env
         try:
-            return (self.folder(user) / "api-key").read_text(encoding="utf-8").strip() or None
+            with _FILES:
+                return (self.folder(user) / "api-key").read_text(encoding="utf-8").strip() or None
         except FileNotFoundError:
             return None
 
@@ -97,27 +100,45 @@ class CredentialStore:
         return value if isinstance(value, str) and value else None
 
     def set_organization(self, user: str, organization: str | None) -> None:
-        account = self._account(user)
-        if organization:
-            account["organization"] = organization
-        else:
-            account.pop("organization", None)
-        _write_private(self.folder(user) / "account.json", json.dumps(account))
+        with _FILES:
+            account = self._account(user)
+            if organization:
+                account["organization"] = organization
+            else:
+                account.pop("organization", None)
+            _write_private(self.folder(user) / "account.json", json.dumps(account))
 
     def _account(self, user: str) -> dict[str, object]:
         try:
-            value = json.loads((self.folder(user) / "account.json").read_text(encoding="utf-8"))
+            with _FILES:
+                text = (self.folder(user) / "account.json").read_text(encoding="utf-8")
+            value = json.loads(text)
         except (FileNotFoundError, ValueError):
             return {}
         return value if isinstance(value, dict) else {}
 
 
+_FILES = threading.RLock()
+"""Routes read and write these files from worker threads. One at a time: Windows refuses to
+replace a file that another thread has open, and a change reads before it writes."""
+
+
 def _write_private(path: Path, text: str) -> None:
-    """Writes `text` readable only by its owner where the OS allows, replacing `path` at once."""
-    partial = path.with_name(path.name + ".partial")
-    handle = os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(handle, "w", encoding="utf-8") as file:
-        file.write(text)
-    with contextlib.suppress(OSError):
-        os.chmod(partial, 0o600)
-    os.replace(partial, path)
+    """Writes `text` readable only by its owner where the OS allows, replacing `path` at once.
+    Each write has its own temporary file, so writes from two requests can't mix."""
+    with _FILES:
+        _replace(path, text)
+
+
+def _replace(path: Path, text: str) -> None:
+    handle, partial = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".partial")
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as file:
+            file.write(text)
+        with contextlib.suppress(OSError):
+            os.chmod(partial, 0o600)
+        os.replace(partial, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(partial)
+        raise

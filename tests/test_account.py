@@ -181,3 +181,28 @@ def test_an_expired_access_token_refreshes(account: Account, stub: StubApi) -> N
     sign_in(account)
     stub.expire_access_tokens()
     assert asyncio.run(account.summary("default", fresh=True))["signed_in"] is True
+
+
+def test_a_sign_in_left_waiting_can_t_replace_a_key_saved_after_it(
+    account: Account, stub: StubApi, credentials: CredentialStore
+) -> None:
+    stub.auto_approve = False
+    started = account.start_sign_in("default", test=True)
+    asyncio.run(account.store_key("default", TEST_KEY))
+    stub.approve(started["user_code"])
+    assert wait_for_sign_in(account, started["id"])["state"] == "cancelled"
+    assert credentials.kind("default") == "api_key"
+
+
+def test_a_sign_in_out_of_reach_of_its_organization_can_pick_another(
+    account: Account, stub: StubApi, credentials: CredentialStore
+) -> None:
+    sign_in(account)
+    asyncio.run(account.set_organization("default", "org_stub_other"))
+    stub.organizations[:] = [o for o in stub.organizations if o["id"] != "org_stub_other"]
+    summary = asyncio.run(account.summary("default", fresh=True))
+    assert summary["signed_in"] is False
+    assert summary["error"]["code"] == "organization_not_allowed"
+    assert [o["id"] for o in summary["organizations"]] == ["org_stub"]
+    summary = asyncio.run(account.set_organization("default", "org_stub"))
+    assert summary["signed_in"] and summary["organization"]["id"] == "org_stub"

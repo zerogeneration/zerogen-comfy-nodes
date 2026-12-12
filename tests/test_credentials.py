@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -62,3 +63,13 @@ def test_organization_choice(tmp_path: Path) -> None:
 def test_address_slug() -> None:
     assert address_slug("https://api.zerogen-staging.com/v1") == "api.zerogen-staging.com_v1"
     assert address_slug("http://localhost:3000/v1") == "localhost_3000_v1"
+
+
+def test_writes_from_two_requests_at_once_don_t_mix(credentials: CredentialStore) -> None:
+    def switch(index: int) -> None:
+        credentials.set_organization("default", f"org_{index % 2}")
+
+    with ThreadPoolExecutor(8) as pool:
+        list(pool.map(switch, range(64)))
+    assert credentials.organization("default") in ("org_0", "org_1")
+    assert not list(credentials.folder("default").glob("*.partial"))

@@ -79,6 +79,14 @@ async function openAccount() {
     return account.signed_in ? signedIn(account) : signedOut(account);
   }
 
+  function organizationSelect(organizations, selected) {
+    return h("select", { class: "zg-input", "aria-label": "Organization", onchange: async (e) => {
+      try { render(await call("/zerogen/organization", { id: e.target.value })); } catch (err) { failed(err, () => openAccount()); }
+    } },
+    selected ? null : h("option", { value: "", selected: true, disabled: true }, "Pick an organization"),
+    organizations.map((o) => h("option", { value: o.id, selected: o.id === selected }, o.name)));
+  }
+
   function signedOut(account) {
     const test = h("input", { type: "checkbox", id: "zg-test", checked: true });
     const key = h("input", { class: "zg-input", type: "password", placeholder: "zg_test_… or zg_live_…", autocomplete: "off", spellcheck: "false" });
@@ -94,6 +102,8 @@ async function openAccount() {
     show(
       h("div", {}, "Sign in to run ZeroGen models from your graphs. Runs are billed to your ZeroGen organization."),
       account.error ? h("div", { class: "zg-card zg-error" }, account.error.message) : null,
+      account.warning ? h("div", { class: "zg-card zg-error" }, account.warning.message) : null,
+      account.organizations?.length ? h("div", { class: "zg-card zg-row" }, "Act in", organizationSelect(account.organizations, null)) : null,
       account.sign_in_available ? h("div", { class: "zg-row" },
         h("button", { class: "zg-btn primary", onclick: () => signIn(test.checked) }, "Sign in with ZeroGen"),
         account.test_sign_in_available ? h("label", { class: "zg-row zg-muted", for: "zg-test" }, test, "Test mode: placeholder media, nothing charged") : null) : null,
@@ -107,6 +117,10 @@ async function openAccount() {
     let started;
     try { started = await call("/zerogen/signin/start", { test }); }
     catch (e) { return failed(e, () => openAccount()); }
+    if (open !== dialog) {
+      // Closed while starting: nobody saw the code, so end the sign-in.
+      return call("/zerogen/signin/cancel", { id: started.id }).catch(() => {});
+    }
     const link = safeUrl(started.verification_uri);
     const complete = safeUrl(started.verification_uri_complete) || link;
     show(
@@ -125,6 +139,7 @@ async function openAccount() {
       try { status = await call(`/zerogen/signin/status?id=${encodeURIComponent(started.id)}`); } catch { return; }
       if (status.state === "signed_in") { clearInterval(poll); render(await call("/zerogen/account?fresh=1")); }
       else if (status.state === "error") { clearInterval(poll); failed(status.error, () => openAccount()); }
+      else if (status.state === "cancelled") { clearInterval(poll); failed({ message: "This sign-in was cancelled." }, () => openAccount()); }
     }, 1000);
   }
 
@@ -134,9 +149,7 @@ async function openAccount() {
       : account.credential === "env" ? "API key from ZEROGEN_API_KEY"
       : `API key${account.key_name ? ` “${account.key_name}”` : ""}, kept on this server`;
     const organization = account.credential === "signin" && account.organizations.length > 1
-      ? h("select", { class: "zg-input", onchange: async (e) => {
-        try { render(await call("/zerogen/organization", { id: e.target.value })); } catch (err) { failed(err, () => openAccount()); }
-      } }, account.organizations.map((o) => h("option", { value: o.id, selected: o.id === account.organization.id }, o.name)))
+      ? organizationSelect(account.organizations, account.organization.id)
       : h("b", {}, account.organization.name);
     show(
       h("div", { class: "zg-card zg-kv" },

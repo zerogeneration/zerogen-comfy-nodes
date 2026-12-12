@@ -122,3 +122,21 @@ def test_a_cancelled_node_still_releases_the_client(
 
     asyncio.run(main())
     assert clients.open_count() == 0
+
+
+def test_a_node_that_ends_at_once_leaves_the_client_open_for_the_others(
+    factory: ClientFactory, credentials: CredentialStore
+) -> None:
+    credentials.store_api_key("default", TEST_KEY)
+    clients = PromptClients(factory)
+
+    async def node(work: bool) -> str | None:
+        async with clients.lease("p", "default") as client:
+            return (await client.me()).organization.id if work else None
+
+    async def main() -> list[str | None]:
+        # The first node to open the client ends before the others resume from waiting for it.
+        return await asyncio.gather(node(False), node(True), node(True))
+
+    assert asyncio.run(main()) == [None, "org_stub", "org_stub"]
+    assert clients.open_count() == 0
