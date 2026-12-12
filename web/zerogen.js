@@ -855,10 +855,80 @@ async function refreshProjectLabels() {
 
 setInterval(refreshLabels, 1000);
 
-// The quote line on run nodes (design section 6): what the node's values would cost, asked
-// 1.5 s after the last change. While and after a run it says what the run is doing instead (the
-// node's progress text, which the classic canvas doesn't draw), until a value changes. The server caches quotes by the request's hash, and turns
-// the line red over the user's cap for the node's capability. A run node is one with a model picker and a settings value; a value it doesn't have
+// The line under each pack node (zerogen_status): what the node last did, from the pack's own
+// status event (host.STATUS_EVENT). On a run node it shows the quote (design section 6) until a
+// run says what it's doing, and again once a value changes. ComfyUI's own progress text isn't
+// used: it adds a text box that grows the node over its neighbours and repeats the line. The line
+// keeps one height, wrapping to two rows and cutting the rest with an ellipsis; its value and
+// tooltip hold the whole text.
+const STATUS_EVENT = "zerogen.status"; // host.STATUS_EVENT
+const LINE_ROWS = 2;
+const LINE_ROW_PX = 16;
+
+function addStatusLine(nodeType, nodeData) {
+  if (!nodeData.category?.startsWith("ZeroGen")) return;
+  const created = nodeType.prototype.onNodeCreated;
+  nodeType.prototype.onNodeCreated = function () {
+    const result = created?.apply(this, arguments);
+    const state = (this.zerogenLine = this.zerogenQuote ?? { text: "", over: false, status: null });
+    const line = this.addCustomWidget({
+      name: "zerogen_status",
+      type: "zerogen_status",
+      value: "",
+      options: { serialize: false },
+      serialize: false,
+      computeSize: (width) => [width, LINE_ROWS * LINE_ROW_PX + 6],
+      draw(ctx, node, width, y) {
+        const status = state.status !== null;
+        const text = status ? state.status : state.text;
+        line.value = text;
+        ctx.save();
+        ctx.font = "12px Inter, system-ui, sans-serif";
+        ctx.fillStyle = state.over && !status ? "#ff7b72" : status ? (globalThis.LiteGraph?.WIDGET_TEXT_COLOR ?? "#dddde2")
+          : (globalThis.LiteGraph?.WIDGET_SECONDARY_TEXT_COLOR ?? "#9a9aa2");
+        const { rows, cut } = fitRows(ctx, text.replace(/^ZeroGen: /, ""), width - 30, LINE_ROWS);
+        rows.forEach((row, i) => ctx.fillText(row, 15, y + 15 + i * LINE_ROW_PX));
+        line.tooltip = cut ? text : undefined;
+        ctx.restore();
+      },
+    });
+    line.serialize = false;
+    return result;
+  };
+}
+
+// `text` in at most `rows` rows of `width`, broken between words where it can be; when it doesn't
+// fit, the last row ends in an ellipsis. Never squeezed: fillText gets no maxWidth.
+function fitRows(ctx, text, width, rows) {
+  const fits = (t) => ctx.measureText(t).width <= width;
+  const out = [];
+  let rest = text.trim();
+  while (rest && out.length < rows) {
+    let end = rest.length;
+    if (!fits(rest)) {
+      let lo = 1;
+      let hi = rest.length;
+      while (lo < hi) {
+        const mid = (lo + hi + 1) >> 1;
+        if (fits(rest.slice(0, mid))) lo = mid; else hi = mid - 1;
+      }
+      const space = rest.lastIndexOf(" ", lo);
+      end = space > 0 ? space : lo;
+    }
+    out.push(rest.slice(0, end).trimEnd());
+    rest = rest.slice(end).trimStart();
+  }
+  if (rest && out.length) {
+    let last = out[out.length - 1];
+    while (last && !fits(`${last}…`)) last = last.slice(0, -1);
+    out[out.length - 1] = `${last.trimEnd()}…`;
+  }
+  return { rows: out, cut: Boolean(rest) };
+}
+
+// The quote: what a run node's values would cost, asked 1.5 s after the last change. The server
+// caches quotes by the request's hash, and turns the line red over the user's cap for the node's
+// capability. A run node is one with a model picker and a settings value; a value it doesn't have
 // is left out.
 const QUOTE_VALUES = ["model_id", "prompt", "aspect_ratio", "resolution", "count", "duration_seconds", "settings"];
 const QUOTE_ROLES = ["source", "reference", "mask", "start_frame", "end_frame"];
@@ -873,26 +943,7 @@ function addQuoteLine(nodeType, nodeData) {
   const removed = nodeType.prototype.onRemoved;
   nodeType.prototype.onNodeCreated = function () {
     const result = created?.apply(this, arguments);
-    const state = { capability, text: "Quote: pick a model", over: false, status: null, key: null, timer: null, asked: 0 };
-    this.zerogenQuote = state;
-    const line = this.addCustomWidget({
-      name: "zerogen_quote",
-      type: "zerogen_quote",
-      value: "",
-      options: { serialize: false },
-      serialize: false,
-      computeSize: (width) => [width, 22],
-      draw(ctx, node, width, y) {
-        ctx.save();
-        ctx.font = "12px Inter, system-ui, sans-serif";
-        const status = state.status !== null;
-        ctx.fillStyle = state.over && !status ? "#ff7b72" : status ? (globalThis.LiteGraph?.WIDGET_TEXT_COLOR ?? "#dddde2")
-          : (globalThis.LiteGraph?.WIDGET_SECONDARY_TEXT_COLOR ?? "#9a9aa2");
-        ctx.fillText(status ? state.status : state.text, 15, y + 15, width - 30);
-        ctx.restore();
-      },
-    });
-    line.serialize = false;
+    this.zerogenQuote = { capability, text: "Quote: pick a model", over: false, status: null, key: null, timer: null, asked: 0 };
     quoted.add(this);
     return result;
   };
@@ -999,9 +1050,9 @@ function show(node, text, over) {
 setInterval(refreshQuotes, 500);
 
 function showStatus({ detail }) {
-  const node = app.graph?.getNodeById?.(detail?.nodeId);
-  if (!node?.zerogenQuote) return;
-  node.zerogenQuote.status = detail.text;
+  const node = app.graph?.getNodeById?.(detail?.node);
+  if (!node?.zerogenLine || typeof detail.text !== "string") return;
+  node.zerogenLine.status = detail.text;
   node.setDirtyCanvas?.(true, true);
 }
 
@@ -1020,12 +1071,13 @@ app.registerExtension({
   setup() {
     document.head.append(h("style", { id: "zerogen-css" }, CSS));
     api.addEventListener("executed", keepAssets);
-    api.addEventListener("progress_text", showStatus);
+    api.addEventListener(STATUS_EVENT, showStatus);
   },
   async beforeRegisterNodeDef(nodeType, nodeData) {
     if (nodeData.category?.startsWith("ZeroGen")) keepWidgetValuesInOrder(nodeType);
     addModelPickers(nodeType, nodeData);
     addLibraryPickers(nodeType, nodeData);
     addQuoteLine(nodeType, nodeData);
+    addStatusLine(nodeType, nodeData); // after the quote, whose state it shows
   },
 });

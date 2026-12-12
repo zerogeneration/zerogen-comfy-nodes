@@ -686,3 +686,50 @@ def test_submit_mode_starts_the_run_and_holds_its_media_back(comfy: Comfy) -> No
     assert {"1", "2", "4", "6"}.isdisjoint(outputs)
     (info,) = outputs["3"]["text"]
     assert info.startswith("run_") and "your test sandbox" in info
+
+
+async def _statuses(comfy: Comfy, user: str, prompt: dict[str, Any]) -> tuple[list[Any], int]:
+    """Queues `prompt` from a browser's websocket and returns the pack's status events, and how
+    many of ComfyUI's progress-text messages came, until the prompt ends."""
+    import aiohttp
+
+    client_id = uuid.uuid4().hex
+    statuses: list[Any] = []
+    texts = 0
+    ws_url = comfy.url.replace("http", "ws", 1) + f"/ws?clientId={client_id}"
+    async with aiohttp.ClientSession() as session, session.ws_connect(ws_url) as ws:
+        body = {"prompt": prompt, "client_id": client_id}
+        async with session.post(
+            comfy.url + "/prompt", json=body, headers={"comfy-user": user}
+        ) as r:
+            assert r.status == 200, await r.text()
+            prompt_id = (await r.json())["prompt_id"]
+        async for message in ws:
+            if message.type == aiohttp.WSMsgType.BINARY:
+                texts += int.from_bytes(message.data[:4], "big") == 3  # BinaryEventTypes.TEXT
+                continue
+            event = json.loads(message.data)
+            if event["type"] == "zerogen.status":
+                statuses.append(event["data"])
+            elif (
+                event["type"] in ("execution_success", "execution_error")
+                and event["data"].get("prompt_id") == prompt_id
+            ):
+                break
+    return statuses, texts
+
+
+def test_each_node_s_status_is_the_pack_s_own_event(comfy: Comfy) -> None:
+    import asyncio
+
+    ria = _new_user(comfy, "ria")
+    with comfy.http(ria) as http:
+        http.post("/zerogen/key", json={"api_key": TEST_KEY}).raise_for_status()
+    prompt = f"a lighthouse {uuid.uuid4().hex[:6]}"
+    graph = {"1": _image("stub/still-1/generate", prompt), "2": _preview(["1", 0])}
+    statuses, texts = asyncio.run(_statuses(comfy, ria, graph))
+    # ComfyUI's progress text would add a text box to the node and repeat the pack's line.
+    assert texts == 0
+    assert statuses and {s["node"] for s in statuses} == {"1"}
+    last = statuses[-1]["text"]
+    assert last.startswith("ZeroGen: run_") and "succeeded · 1 of 1 outputs" in last

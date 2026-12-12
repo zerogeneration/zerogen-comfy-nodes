@@ -6,7 +6,7 @@ pack's CI checks on the oldest and newest ComfyUI it supports:
 - `folder_paths.get_system_user_directory`, a folder ComfyUI never serves over HTTP;
 - `folder_paths.get_temp_directory`, for downloaded outputs that ComfyUI previews;
 - `PromptServer.instance`: its routes, its aiohttp app's middlewares, its on-prompt handlers,
-  its user manager and its prompt queue;
+  its user manager, its prompt queue, and the running prompt's `client_id` with `send_sync`;
 - `comfy_execution.utils.get_executing_context`, for the running prompt's ID.
 
 ComfyUI gives node code no user. In multi-user mode the pack copies the `comfy-user` header of a
@@ -170,9 +170,21 @@ def _prompt_run(prompt_id: str) -> Any:
     return None
 
 
+STATUS_EVENT = "zerogen.status"
+"""The pack's own event for the line under a node; `web/zerogen.js` draws it. ComfyUI's progress
+text would add a text box that grows the node and, on a run node, repeats the quote line."""
+
+
 def progress(node_id: str) -> Progress:
-    """Text under the node, as ComfyUI's partner nodes show progress."""
-    return Progress(lambda text: PromptServer.instance.send_progress_text(text, node_id))
+    """The line under the node, sent to the browser that queued the prompt. A prompt queued
+    without a client ID, from a script, gets its status from `run_info` instead."""
+
+    def say(text: str) -> None:
+        server = PromptServer.instance
+        if server.client_id is not None:
+            server.send_sync(STATUS_EVENT, {"node": node_id, "text": text}, server.client_id)
+
+    return Progress(say)
 
 
 TEMP_SUBFOLDER = "zerogen"
