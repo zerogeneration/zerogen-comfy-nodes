@@ -18,7 +18,9 @@ one-second MP4 (`VIDEO`) for a video model. `Prefer: wait` holds a response with
 so only async clients may read runs.
 
 The Library holds uploads and the outputs of ended runs, with names, labels and favorites to
-search. `add_asset` puts an asset there directly, and `LABELS` are the organizations' labels.
+search and change. `add_asset` puts an asset there directly, and `LABELS` are the organizations'
+labels. An upload may declare what it was made from: a new file records the declaration as a run,
+and the uploader may declare an identical file the project already had once, afterward.
 """
 
 from __future__ import annotations
@@ -1117,6 +1119,7 @@ class _Asset:
     previewed: bool = True
     sequence: int = 0
     """Creation order, for sorting."""
+    declaration: dict[str, Any] | None = None
 
     def to_json(self, stub: StubApi, *, detail: bool = False) -> dict[str, Any]:
         found = {
@@ -1138,7 +1141,7 @@ class _Asset:
             "outputIndex": self.output_index,
             "createdBy": {"id": "user_stub", "name": None},
             "createdVia": "api",
-            "declared": None,
+            "declared": _declared(self.declaration),
             "createdAt": _CREATED_AT,
             "deletedAt": None,
             "webUrl": None,
@@ -1148,6 +1151,26 @@ class _Asset:
         if detail:
             found |= {"prompt": self.prompt, "promptTruncated": False, "attachments": None}
         return found
+
+
+def _declared(declaration: dict[str, Any] | None) -> dict[str, Any] | None:
+    """A declaration as assets read it, with each field the API always sends."""
+    if declaration is None:
+        return None
+    tool = declaration["tool"]
+    integration = tool.get("integration")
+    return {
+        "tool": {
+            "name": tool["name"],
+            "version": tool.get("version"),
+            "integration": None
+            if integration is None
+            else {"name": integration["name"], "version": integration.get("version")},
+            "models": tool.get("models"),
+        },
+        "externalRef": declaration.get("externalRef"),
+        "occurredAt": declaration.get("occurredAt"),
+    }
 
 
 @dataclass
@@ -1163,13 +1186,16 @@ class _Upload:
     data: bytes | None = None
     asset_id: str | None = None
     filed: dict[str, Any] | None = None
+    declaration: dict[str, Any] | None = None
+    run_id: str | None = None
+    """The run recording the declaration, when a new file was declared."""
 
     def to_json(self) -> dict[str, Any]:
         ready = self.asset_id is not None
         return {
             "id": self.id,
             "projectId": self.project_id,
-            "runId": None,
+            "runId": self.run_id,
             "status": "ready" if ready else "upload_required",
             "inputAssetId": self.asset_id,
             "upload": None
@@ -1318,6 +1344,9 @@ def _create_upload(stub: StubApi, request: httpx.Request) -> httpx.Response:
         )
     if not isinstance(mime, str) or not _MEDIA.fullmatch(mime):
         return _error(400, "validation_failed", "Upload images, video or audio.", param="mimeType")
+    declaration = _declaration(stub, caller, organization, body)
+    if isinstance(declaration, httpx.Response):
+        return declaration
     folder_id = body.get("folderId")
     if folder_id is not None:
         folder = stub.folders.get(folder_id)
@@ -1336,6 +1365,7 @@ def _create_upload(stub: StubApi, request: httpx.Request) -> httpx.Response:
         filename=str(body.get("filename")),
         mime_type=mime,
         folder_id=folder_id,
+        declaration=declaration,
     )
     stub.uploads[upload.id] = upload
     existing = next(  # among uploads: placeholder outputs share their bytes
@@ -1395,10 +1425,152 @@ def _complete_upload(stub: StubApi, request: httpx.Request) -> httpx.Response:
             mime_type=upload.mime_type,
             data=data,
             sequence=stub._next(),
+            declaration=upload.declaration,
         )
+        if upload.declaration is not None:
+            upload.run_id = asset.run_id = f"run_{secrets.token_hex(8)}"
+            asset.prompt = upload.declaration.get("prompt")
         stub.assets[asset.id] = asset
         _ready(upload, asset)
     return _json(upload.to_json())
+
+
+_TOOL_NAME = re.compile(r"[a-z][a-z0-9-]{0,39}")
+_DECLARED = ("tool", "sources", "prompt", "workflow", "externalRef", "occurredAt")
+
+
+def _declaration(
+    stub: StubApi, caller: dict[str, Any], organization: str, body: dict[str, Any]
+) -> dict[str, Any] | httpx.Response | None:
+    """The declaration in an upload or declare body, checked as the API checks it; None when
+    the body has none."""
+    declared = {k: body[k] for k in _DECLARED if k in body}
+    if not declared:
+        return None
+    tool = declared.get("tool")
+    if not isinstance(tool, dict) or not _TOOL_NAME.fullmatch(str(tool.get("name"))):
+        return _error(400, "validation_failed", "tool.name is a lowercase slug.", param="tool")
+    if str(tool["name"]).startswith("zerogen") or tool["name"] == "external":
+        return _error(400, "validation_failed", "tool.name is reserved.", param="tool")
+    if len(tool.get("models", [])) > 32 or any(len(m) > 256 for m in tool.get("models", [])):
+        return _error(400, "validation_failed", "At most 32 models.", param="tool")
+    sources = declared.get("sources", [])
+    if len(sources) > 32:
+        return _error(400, "validation_failed", "At most 32 sources.", param="sources")
+    library = _library(stub)
+    for source in sources:
+        asset = library.get(source.get("assetId"))
+        if (
+            asset is None
+            or asset.organization != organization
+            or asset.project_id not in _projects_for(stub, caller)
+        ):
+            return _error(404, "not_found", "No such source asset.", param="sources")
+    workflow = declared.get("workflow")
+    if workflow is not None and len(json.dumps(workflow, separators=(",", ":"))) > 262_144:
+        return _error(400, "validation_failed", "workflow is at most 256 KiB.", param="workflow")
+    if len(declared.get("prompt", "")) > 20_000:
+        return _error(400, "validation_failed", "prompt is too long.", param="prompt")
+    return declared
+
+
+def _declare(stub: StubApi, request: httpx.Request) -> httpx.Response:
+    asset = _asset_for(stub, request)
+    if isinstance(asset, httpx.Response):
+        return asset
+    caller, organization = stub._who(request)  # type: ignore[misc]
+    declaration = _declaration(stub, caller, organization, json.loads(request.content or b"{}"))
+    if isinstance(declaration, httpx.Response):
+        return declaration
+    if declaration is None:
+        return _error(400, "validation_failed", "Send tool.", param="tool")
+    if asset.declaration is not None or asset.origin != "upload":
+        return _error(409, "invalid_state", "The asset already has a record of how it was made.")
+    if any(s["assetId"] == asset.id for s in declaration.get("sources", [])):
+        return _error(400, "validation_failed", "An asset isn't its own source.", param="sources")
+    asset.declaration = declaration
+    asset.prompt = declaration.get("prompt")
+    return _json(asset.to_json(stub))
+
+
+def _update_asset(stub: StubApi, request: httpx.Request) -> httpx.Response:
+    asset = _asset_for(stub, request)
+    if isinstance(asset, httpx.Response):
+        return asset
+    body = json.loads(request.content or b"{}")
+    if not body or set(body) - {"name", "favorite"}:
+        return _error(400, "validation_failed", "Send name, favorite or both.")
+    if "favorite" in body and not isinstance(body["favorite"], bool):
+        return _error(400, "validation_failed", "favorite is a boolean.", param="favorite")
+    if "name" in body:
+        asset.filename = str(body["name"])
+    if "favorite" in body:
+        asset.favorite = body["favorite"]
+    return _json(asset.to_json(stub, detail=True))
+
+
+def _batch(stub: StubApi, request: httpx.Request) -> tuple[str, list[_Asset]] | httpx.Response:
+    """The organization and the readable assets a batch request names; all or nothing."""
+    who = stub._who(request)
+    if isinstance(who, httpx.Response):
+        return who
+    caller, organization = who
+    ids = json.loads(request.content or b"{}").get("assetIds")
+    if not isinstance(ids, list) or not 1 <= len(ids) <= 100:
+        return _error(400, "validation_failed", "assetIds holds 1 to 100 IDs.", param="assetIds")
+    library = _library(stub)
+    assets = [library.get(i) for i in dict.fromkeys(ids)]
+    if any(
+        a is None
+        or a.organization != organization
+        or a.project_id not in _projects_for(stub, caller)
+        for a in assets
+    ):
+        return _error(404, "not_found", "No such asset.", param="assetIds")
+    return organization, assets  # type: ignore[return-value]
+
+
+def _label_assets(stub: StubApi, request: httpx.Request) -> httpx.Response:
+    batch = _batch(stub, request)
+    if isinstance(batch, httpx.Response):
+        return batch
+    organization, assets = batch
+    label_id = request.url.path.split("/")[3]
+    if stub.labels.get(label_id, {}).get("organization") != organization:
+        return _error(404, "not_found", "No such label.")
+    changed = [a.id for a in assets if label_id not in a.labels]
+    for asset in assets:
+        asset.labels.add(label_id)
+    return _json(
+        {
+            "updatedAssetIds": changed,
+            "skippedAssetIds": [a.id for a in assets if a.id not in changed],
+        }
+    )
+
+
+def _folder_assets(stub: StubApi, request: httpx.Request) -> httpx.Response:
+    batch = _batch(stub, request)
+    if isinstance(batch, httpx.Response):
+        return batch
+    organization, assets = batch
+    folder = stub.folders.get(request.url.path.split("/")[3])
+    if folder is None or folder["organization"] != organization:
+        return _error(404, "not_found", "No such folder.")
+    changed = [
+        a.id
+        for a in assets
+        if a.project_id == folder["projectId"] and folder["id"] not in a.folders
+    ]
+    for asset in assets:
+        if asset.id in changed:
+            asset.folders.add(folder["id"])
+    return _json(
+        {
+            "updatedAssetIds": changed,
+            "skippedAssetIds": [a.id for a in assets if a.id not in changed],
+        }
+    )
 
 
 def _search_assets(stub: StubApi, request: httpx.Request) -> httpx.Response:
@@ -1527,6 +1699,10 @@ _PATTERNS: dict[tuple[str, re.Pattern[str]], Handler] = {
     ("GET", re.compile(r"/v1/projects/proj_[a-z0-9_]+")): _get_project,
     ("GET", re.compile(r"/v1/assets/asset_[0-9a-f_]+/download")): _asset_download,
     ("GET", re.compile(r"/v1/assets/asset_[0-9a-f_]+")): _get_asset,
+    ("PATCH", re.compile(r"/v1/assets/asset_[0-9a-f_]+")): _update_asset,
+    ("POST", re.compile(r"/v1/assets/asset_[0-9a-f_]+/declaration")): _declare,
+    ("POST", re.compile(r"/v1/labels/lab_[a-z0-9_]+/assets")): _label_assets,
+    ("POST", re.compile(r"/v1/folders/fold_[0-9a-f]+/assets")): _folder_assets,
 }
 
 
