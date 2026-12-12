@@ -320,7 +320,9 @@ def test_the_image_node_is_defined_with_its_sockets(comfy: Comfy) -> None:
     assert required["model_id"][1]["zerogen_model_picker"] == "image"
     assert required["take"][1]["control_after_generate"] == "increment"
     assert "max_cost_usd" not in required  # the cap is the image setting
-    assert required["mode"][0] == ["wait", "submit"] and required["mode"][1]["default"] == "wait"
+    mode = required["mode"]
+    assert mode[0] == "COMBO" and mode[1]["options"] == ["wait", "submit"]
+    assert mode[1]["default"] == "wait"
     assert required["project"][0] == "STRING" and required["project"][1]["zerogen_project_picker"]
     assert required["folder"][1]["zerogen_folder_picker"] == "project"
     assert "auth_token_comfy_org" not in str(node["input"])  # never given Comfy credentials
@@ -408,7 +410,7 @@ def test_the_video_node_is_defined_with_its_sockets(comfy: Comfy) -> None:
     assert required["model_id"][1]["zerogen_model_picker"] == "video"
     assert required["take"][1]["control_after_generate"] == "increment"
     assert "max_cost_usd" not in required  # the cap is the video setting
-    assert required["mode"][0] == ["wait", "submit"]
+    assert required["mode"][1]["options"] == ["wait", "submit"]
     assert required["project"][1]["zerogen_project_picker"]
     assert required["folder"][1]["zerogen_folder_picker"] == "project"
     assert "auth_token_comfy_org" not in str(node["input"])
