@@ -619,3 +619,33 @@ def test_saved_media_lands_in_the_library_organized(comfy: Comfy) -> None:
     with comfy.http(lena) as http:
         stills = http.get("/zerogen/assets", params={"q": "harness-still"}).json()["assets"]
     assert len(stills) == 2  # the same frames, reused
+
+
+def test_a_workflow_is_named_from_this_comfyui_s_definitions(comfy: Comfy) -> None:
+    noa = _new_user(comfy, "noa")
+
+    def recorded(*nodes: dict[str, Any]) -> dict[str, Any]:
+        workflow = {"nodes": [{"id": i, **node} for i, node in enumerate(nodes, 1)]}
+        graph = {"1": {"class_type": "ZeroGenTest_Workflow", "inputs": {"nonce": len(nodes)}}}
+        done = _run(comfy, noa, graph, extra_pnginfo={"workflow": workflow})
+        assert done["status"]["status_str"] == "success", done["status"]
+        (report,) = done["outputs"]["1"]["zerogen_workflow"]
+        return report
+
+    sampler = {
+        "type": "KSampler",
+        "widgets_values": [5, "randomize", 20, 8.0, "euler", "normal", 1.0],
+    }
+    report = recorded(
+        sampler,
+        {"type": "EmptyLatentImage", "widgets_values": [512, 512, 1]},
+        {"type": "LoadImage", "widgets_values": ["example.png", "image"]},
+        {"type": "ZeroGenTest_Keyed", "widgets_values": ["fog, sk-abcdefghijklmn", "secret"]},
+        {"type": "Note", "widgets_values": ["call me"]},
+    )
+    assert report["unnamed"] is None
+    values = [node["widgets_values"] for node in report["workflow"]["nodes"]]
+    assert values[0] == sampler["widgets_values"] and values[1] == [512, 512, 1]
+    assert values[3] == ["fog, [removed by ZeroGen]", ""] and values[4] == [""]
+    short = recorded({"type": "KSampler", "widgets_values": [5, "randomize", 20]})
+    assert short == {"workflow": None, "unnamed": "KSampler"}

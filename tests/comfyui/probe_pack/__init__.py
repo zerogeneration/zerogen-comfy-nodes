@@ -133,9 +133,60 @@ class ZeroGenUploadProbe(io.ComfyNode):
         return io.NodeOutput(ui={"zerogen_assets": assets})
 
 
+class ZeroGenKeyedNode(io.ComfyNode):
+    """A node with a credential-named setting, as another pack might have."""
+
+    @classmethod
+    def define_schema(cls) -> io.Schema:
+        return io.Schema(
+            node_id="ZeroGenTest_Keyed",
+            category="ZeroGen/testing",
+            inputs=[io.String.Input("prompt", multiline=True), io.String.Input("api_key")],
+            outputs=[],
+            is_output_node=True,
+        )
+
+    @classmethod
+    def execute(cls, prompt: str, api_key: str) -> io.NodeOutput:
+        return io.NodeOutput()
+
+
+class ZeroGenWorkflowProbe(io.ComfyNode):
+    """The prompt's UI workflow as Save to Library would record it, named from this ComfyUI's
+    own node definitions."""
+
+    @classmethod
+    def define_schema(cls) -> io.Schema:
+        return io.Schema(
+            node_id="ZeroGenTest_Workflow",
+            category="ZeroGen/testing",
+            inputs=[io.Int.Input("nonce", default=0)],
+            outputs=[],
+            hidden=[io.Hidden.extra_pnginfo],
+            is_output_node=True,
+            not_idempotent=True,
+        )
+
+    @classmethod
+    def execute(cls, nonce: int) -> io.NodeOutput:
+        workflow = (cls.hidden.extra_pnginfo or {}).get("workflow")
+        named, unnamed = _pack_module("provenance").named_workflow(
+            workflow, _host().node_definition
+        )
+        report = {"workflow": named, "unnamed": unnamed}
+        return io.NodeOutput(ui={"zerogen_workflow": [report]})
+
+
 class ProbeExtension(ComfyExtension):
     async def get_node_list(self):
-        return [ZeroGenProbe, ZeroGenModelProbe, ZeroGenRunProbe, ZeroGenUploadProbe]
+        return [
+            ZeroGenProbe,
+            ZeroGenModelProbe,
+            ZeroGenRunProbe,
+            ZeroGenUploadProbe,
+            ZeroGenKeyedNode,
+            ZeroGenWorkflowProbe,
+        ]
 
 
 async def comfy_entrypoint() -> ComfyExtension:

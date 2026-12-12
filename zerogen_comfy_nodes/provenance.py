@@ -10,8 +10,10 @@ asset. The pack builds it from what ComfyUI hands the node:
   ComfyUI's cache could name the wrong asset, and a wrong lineage is worse than none.
 - **Models:** the local model files upstream, such as checkpoints and LoRAs, by file name.
 - **Prompt:** the text of the node wired into an upstream sampler's `positive`.
-- **Workflow:** the UI workflow, with credentials scrubbed, left out when it's too large or
-  ComfyUI runs with `--disable-metadata`.
+- **Workflow:** the UI workflow, with credentials scrubbed. A node saves its settings by
+  position only, so each is named from ComfyUI's definition of the node (`named_workflow`); the
+  workflow is left out when any can't be, when it's too large, or when ComfyUI runs with
+  `--disable-metadata`.
 
 Everything here is untrusted text from the graph, bounded to the API's limits.
 """
@@ -20,7 +22,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
@@ -71,6 +73,7 @@ def declaration(
     prompt_id: str | None,
     comfyui_version: str | None,
     keep_workflow: bool,
+    definition: Definition,
     now: datetime | None = None,
 ) -> Declaration:
     """The declaration for media saved by node `node_id` of the API-format prompt `graph`, from
@@ -105,9 +108,11 @@ def declaration(
     moment = now or datetime.now(timezone.utc)
     body["occurredAt"] = moment.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
     if isinstance(workflow, dict) and keep_workflow:
-        scrubbed = scrub(workflow)
+        scrubbed, unnamed = named_workflow(workflow, definition)
         size = len(json.dumps(scrubbed, separators=(",", ":")).encode("utf-8"))
-        if size <= MAX_WORKFLOW_BYTES:
+        if unnamed is not None:
+            notes.append(f"workflow left out: couldn't name the settings of {unnamed[:60]}")
+        elif size <= MAX_WORKFLOW_BYTES:
             body["workflow"] = scrubbed
         else:
             notes.append(f"left out the workflow, {size // 1024} KiB, over ZeroGen's 256 KiB")
@@ -165,31 +170,140 @@ def _prompt(graph: Mapping[str, Any], upstream: list[Mapping[str, Any]]) -> str 
 
 
 def scrub(value: Any) -> Any:
-    """`value` with credentials removed: the values of credential-named keys and inputs, and
-    strings shaped like keys. A UI workflow node with a credential-named widget loses all of
-    its string widget values, since they aren't named."""
+    """`value` with credentials removed: the string values of credential-named keys, and strings
+    shaped like keys."""
     if isinstance(value, str):
         return KEY_SHAPED.sub(REMOVED, value)
     if isinstance(value, list):
         return [scrub(item) for item in value]
     if not isinstance(value, dict):
         return value
-    scrubbed = {
+    return {
         key: "" if CREDENTIAL_NAME.search(str(key)) and isinstance(item, str) else scrub(item)
         for key, item in value.items()
     }
-    widgets = scrubbed.get("widgets_values")
-    if isinstance(widgets, list) and _has_credential_widget(value):
-        scrubbed["widgets_values"] = ["" if isinstance(w, str) else w for w in widgets]
-    return scrubbed
 
 
-def _has_credential_widget(node: Mapping[str, Any]) -> bool:
-    for entry in node.get("inputs") or ():
-        if not isinstance(entry, Mapping):
+Definition = Callable[[str], "Mapping[str, Any] | None"]
+"""A node type's `INPUT_TYPES()`, or None for a type ComfyUI doesn't define."""
+
+WIDGETS = ("INT", "FLOAT", "STRING", "BOOLEAN", "COMBO")
+DYNAMIC_COMBO = "COMFY_DYNAMICCOMBO_V3"
+MATCH_TYPE = "COMFY_MATCHTYPE_V3"
+"""A socket whose type follows another's; not a widget."""
+AUTOGROW = "COMFY_AUTOGROW_V3"
+"""Sockets added as they're wired, from a template; a widget only if the template has one."""
+CONTROL_VALUES = ("fixed", "increment", "decrement", "randomize")
+"""The seed-control value the frontend saves after a `control_after_generate` setting."""
+UPLOADS = ("image_upload", "video_upload", "audio_upload", "animated_image_upload")
+UPLOAD_VALUES = ("image", "video", "audio", "", None)
+"""What the upload button and media player save after a setting with an upload option."""
+NOTES = ("Note", "MarkdownNote")
+"""Frontend-only text nodes. Their text is blanked: it has no setting name to judge it by."""
+
+
+def named_workflow(workflow: Mapping[str, Any], definition: Definition) -> tuple[Any, str | None]:
+    """The UI workflow with credentials scrubbed, or None and the node type whose saved values
+    can't all be named. Each node's `widgets_values` are only positional, so they're named from
+    ComfyUI's own definition of the node: a credential-named setting is blanked, and the
+    workflow is left out when any node's values don't line up with its definition exactly. A
+    node whose values hold no text needs no names."""
+    copy = json.loads(json.dumps(workflow))
+    subgraphs = (copy.get("definitions") or {}).get("subgraphs") or []
+    for node in [*(copy.get("nodes") or []), *(n for g in subgraphs for n in g.get("nodes") or [])]:
+        values = node.get("widgets_values") if isinstance(node, dict) else None
+        if isinstance(values, dict) or not values:
+            continue  # named by its keys, or nothing to name
+        kind = str(node.get("type"))
+        if kind in NOTES:
+            node["widgets_values"] = ["" if isinstance(v, str) else v for v in values]
             continue
-        widget = entry.get("widget")
-        names = [entry.get("name"), widget.get("name") if isinstance(widget, Mapping) else None]
-        if any(isinstance(n, str) and CREDENTIAL_NAME.search(n) for n in names):
-            return True
-    return False
+        if not isinstance(values, list):
+            return None, kind
+        if not any(_text(value) for value in values):
+            continue  # no text to leak, such as a subgraph's or a preview's empty fields
+        types = definition(kind)
+        named = name_settings(values, types) if types else None
+        if named is None:
+            return None, kind
+        node["widgets_values"] = [
+            "" if isinstance(value, str) and name and CREDENTIAL_NAME.search(name) else value
+            for name, value in named
+        ]
+    return scrub(copy), None
+
+
+def name_settings(values: list[Any], types: Mapping[str, Any]) -> list[tuple[str, Any]] | None:
+    """Each of a UI node's saved widget values with its setting's name (None for a seed-control
+    or upload value, or a display widget's), in the order the frontend saves them; None unless
+    they line up exactly. Only values with no text may follow the definition's settings."""
+    named: list[tuple[str, Any]] = []
+
+    def take(name: str | None) -> bool:
+        if len(named) >= len(values):
+            return False
+        named.append((name, values[len(named)]))  # type: ignore[arg-type]
+        return True
+
+    def follows(options: Mapping[str, Any], keys: Iterable[str], allowed: tuple[str, ...]) -> None:
+        wanted = any(options.get(k) for k in keys)
+        if wanted and len(named) < len(values) and values[len(named)] in allowed:
+            take(None)
+
+    def walk(groups: Mapping[str, Any]) -> bool:
+        for group in ("required", "optional"):
+            for name, spec in (groups.get(group) or {}).items():
+                kind, options = _spec(spec)
+                if options.get("forceInput"):
+                    continue
+                if kind == DYNAMIC_COMBO:
+                    if not take(name):
+                        return False
+                    chosen = next(
+                        (o for o in options.get("options") or [] if o.get("key") == named[-1][1]),
+                        None,
+                    )
+                    if chosen is None or not walk(chosen.get("inputs") or {}):
+                        return False
+                elif kind in WIDGETS:
+                    if not take(name):
+                        return False
+                    follows(options, ("control_after_generate",), CONTROL_VALUES)
+                    follows(options, UPLOADS, UPLOAD_VALUES)
+                    follows(options, UPLOADS, UPLOAD_VALUES)
+                elif kind == AUTOGROW:
+                    if _has_widgets((options.get("template") or {}).get("input") or {}):
+                        return False  # grown widgets the pack can't count
+                elif kind != MATCH_TYPE and kind.startswith("COMFY_") and kind.endswith("_V3"):
+                    return False  # a V3 widget the pack can't lay out
+        return True
+
+    if not walk(types):
+        return None
+    extra = values[len(named) :]
+    if any(_text(value) for value in extra):
+        return None
+    # What follows holds no text: display widgets the frontend adds, such as a preview's.
+    return named + [(None, value) for value in extra]
+
+
+def _text(value: Any) -> bool:
+    return isinstance(value, str) and bool(value)
+
+
+def _has_widgets(groups: Mapping[str, Any]) -> bool:
+    return any(
+        _spec(spec)[0] not in ("", MATCH_TYPE)
+        and (_spec(spec)[0] in WIDGETS or "_V3" in _spec(spec)[0])
+        for group in ("required", "optional")
+        for spec in (groups.get(group) or {}).values()
+    )
+
+
+def _spec(spec: Any) -> tuple[str, Mapping[str, Any]]:
+    """An input's type, "COMBO" for a list of choices, and its options."""
+    if not isinstance(spec, (list, tuple)) or not spec:
+        return "", {}
+    kind = "COMBO" if isinstance(spec[0], (list, tuple)) else str(spec[0])
+    options = spec[1] if len(spec) > 1 and isinstance(spec[1], Mapping) else {}
+    return kind, options

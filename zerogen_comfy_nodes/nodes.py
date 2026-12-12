@@ -5,6 +5,7 @@ module turns ComfyUI's values into theirs and the results into ComfyUI's types.
 from __future__ import annotations
 
 import asyncio
+import functools
 from collections.abc import Sequence
 from typing import Any
 
@@ -618,7 +619,8 @@ class ZeroGenSaveToLibrary(io.ComfyNode):
         sources: Any = None,
     ) -> io.NodeOutput:
         extra = cls.hidden.extra_pnginfo
-        declared = declaration(
+        declared = await asyncio.to_thread(  # node definitions may list model folders
+            declaration,
             graph=cls.hidden.prompt,
             node_id=cls.hidden.unique_id,
             workflow=extra.get("workflow") if isinstance(extra, dict) else None,
@@ -626,6 +628,7 @@ class ZeroGenSaveToLibrary(io.ComfyNode):
             prompt_id=host.running_prompt_id(),
             comfyui_version=host.comfyui_version(),
             keep_workflow=not host.metadata_disabled(),
+            definition=functools.cache(host.node_definition),
         )
         values = SaveValues(project, folder, filename_prefix, labels, favorite)
         async with host.node_session(cls.hidden.unique_id) as session:

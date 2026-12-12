@@ -110,8 +110,13 @@ the project already has is reused rather than sent again.
   the pack, the local model files upstream (such as checkpoints and LoRAs),
   the prompt, the workflow, and the Library assets it came from. Load Asset
   nodes upstream count on their own; wire a run node's or Find Assets'
-  assets into `sources`. The workflow is scrubbed of anything that looks
-  like a key or password first, and left out with `--disable-metadata`.
+  assets into `sources`. A workflow saves each node's settings by position,
+  so the pack names them from ComfyUI's own node definitions, blanks any
+  named like a key or password, and removes text shaped like a known key.
+  Note text is blanked. When a node's settings can't all be named, as for a
+  node saved by another version, the workflow is left out and the node says
+  so; the rest of the record still goes. `--disable-metadata` leaves it out
+  too.
 
 ## ZeroGen Organize
 

@@ -26,7 +26,13 @@ from zerogen_comfy_nodes.library_node import (
     save_to_library,
 )
 from zerogen_comfy_nodes.outputs import AssetRef
-from zerogen_comfy_nodes.provenance import REMOVED, Declaration, declaration, scrub
+from zerogen_comfy_nodes.provenance import (
+    REMOVED,
+    Declaration,
+    declaration,
+    name_settings,
+    scrub,
+)
 from zerogen_comfy_nodes.settings import DEFAULTS, Settings
 from zerogen_comfy_nodes.stub import VIDEO, StubApi
 from zerogen_comfy_nodes.uploads import saved_media
@@ -167,6 +173,7 @@ def declare(**overrides: Any) -> Declaration:
         "prompt_id": "prompt-1",
         "comfyui_version": "0.47.3",
         "keep_workflow": True,
+        "definition": lambda kind: None,
         "now": NOW,
     }
     return declaration(**(values | overrides))
@@ -198,24 +205,105 @@ def test_sources_stop_at_the_api_s_limit() -> None:
     assert declared.notes == ["declared the first 32 of 41 sources"]
 
 
-def test_the_workflow_goes_scrubbed_unless_too_big_or_disabled() -> None:
-    workflow = {
-        "nodes": [
-            {
-                "type": "LLM",
-                "inputs": [{"name": "api_key", "widget": {"name": "api_key"}}],
-                "widgets_values": ["my-secret", 3, "a prompt"],
-            },
-            {"type": "Note", "widgets_values": ["key zg_live_abcdefghijklmnop"]},
-        ],
-        "extra": {"token": "abc", "tokens": 5},
-    }
-    declared = declare(workflow=workflow).body["workflow"]
-    assert declared["nodes"][0]["widgets_values"] == ["", 3, ""]
-    assert declared["nodes"][1]["widgets_values"] == [f"key {REMOVED}"]
-    assert declared["extra"] == {"token": "", "tokens": 5}
-    assert "workflow" not in declare(workflow=workflow, keep_workflow=False).body
-    big = declare(workflow={"notes": "x" * 300_000})
+# ComfyUI's definitions, as INPUT_TYPES() gives them, for the workflows below.
+DEFINITIONS: dict[str, Any] = {
+    "KSampler": {
+        "required": {
+            "model": ("MODEL",),
+            "seed": ("INT", {"control_after_generate": True}),
+            "steps": ("INT", {}),
+            "sampler_name": (["euler", "dpmpp_2m"],),
+            "positive": ("CONDITIONING",),
+        },
+        "optional": {"denoise": ("FLOAT", {})},
+    },
+    "LoadImage": {"required": {"image": (["plate.png"], {"image_upload": True})}},
+    "LLMNode": {
+        "required": {
+            "prompt": ("STRING", {"multiline": True}),
+            "api_key": ("STRING", {}),
+            "image": ("IMAGE", {"forceInput": True}),
+        }
+    },
+    "SaveVideo": {
+        "required": {
+            "video": ("VIDEO",),
+            "filename_prefix": ("STRING", {}),
+            "format": (
+                "COMFY_DYNAMICCOMBO_V3",
+                {
+                    "options": [
+                        {"key": "auto", "inputs": {"required": {}}},
+                        {"key": "mp4", "inputs": {"required": {"crf": ("INT", {})}}},
+                    ]
+                },
+            ),
+        }
+    },
+    "Batch": {
+        "required": {
+            "images": (
+                "COMFY_AUTOGROW_V3",
+                {"template": {"input": {"required": {"image": ("IMAGE", {})}}}},
+            )
+        }
+    },
+}
+
+
+def workflow(*nodes: dict[str, Any]) -> dict[str, Any]:
+    return {"nodes": [{"id": i, **node} for i, node in enumerate(nodes, 1)], "version": 0.4}
+
+
+def test_each_saved_value_is_named_from_comfyui_s_definition() -> None:
+    saved = workflow(
+        {"type": "KSampler", "widgets_values": [42, "randomize", 20, "euler", 1.0]},
+        {"type": "LoadImage", "widgets_values": ["plate.png", "image"]},
+        {"type": "LLMNode", "widgets_values": ["a harbour, sk-abcdefghijkl", "my-secret"]},
+        {"type": "SaveVideo", "widgets_values": ["video/out", "mp4", 18]},
+        {"type": "Batch", "widgets_values": []},
+        {"type": "Note", "widgets_values": ["call me on 555 0100"]},
+        {"type": "PreviewAny", "widgets_values": [None, None, False]},  # no text to name
+    )
+    declared = declare(workflow=saved, definition=DEFINITIONS.get).body["workflow"]
+    values = [node["widgets_values"] for node in declared["nodes"]]
+    assert values[0] == [42, "randomize", 20, "euler", 1.0]
+    assert values[1] == ["plate.png", "image"]
+    assert values[2] == [f"a harbour, {REMOVED}", ""]  # api_key blanked, the key-shaped text too
+    assert values[3] == ["video/out", "mp4", 18]
+    assert values[5] == [""]  # a note's text is blanked
+    assert values[6] == [None, None, False]
+    assert saved["nodes"][2]["widgets_values"][1] == "my-secret"  # the input isn't changed
+    assert name_settings([7, 20, "euler", 1.0], DEFINITIONS["KSampler"]) == [
+        ("seed", 7),
+        ("steps", 20),
+        ("sampler_name", "euler"),
+        ("denoise", 1.0),
+    ]  # the seed-control value is optional
+
+
+@pytest.mark.parametrize(
+    "node",
+    [
+        {"type": "KSampler", "widgets_values": [42, "randomize", 20]},  # too few
+        {"type": "KSampler", "widgets_values": [42, 20, "euler", 1.0, "extra"]},  # too many
+        {"type": "SaveVideo", "widgets_values": ["video/out", "gif"]},  # an option it lacks
+        {"type": "PrimitiveNode", "widgets_values": ["sk-live", "fixed"]},  # no definition
+        {"type": "LLMNode", "widgets_values": "a prompt"},
+    ],
+)
+def test_a_node_that_can_t_be_named_leaves_the_workflow_out(node: dict[str, Any]) -> None:
+    named = declare(workflow=workflow(node), definition=DEFINITIONS.get)
+    kept = declare(definition=DEFINITIONS.get)
+    assert "workflow" not in named.body
+    assert named.notes == [f"workflow left out: couldn't name the settings of {node['type']}"]
+    assert named.body == kept.body  # the rest of the record is the same
+
+
+def test_the_workflow_goes_only_when_small_and_allowed() -> None:
+    saved = workflow({"type": "Note", "widgets_values": ["hi"]})
+    assert "workflow" not in declare(workflow=saved, keep_workflow=False).body
+    big = declare(workflow=saved | {"extra": {"notes": "x" * 300_000}})
     assert "workflow" not in big.body and "over ZeroGen's 256 KiB" in big.notes[0]
 
 
