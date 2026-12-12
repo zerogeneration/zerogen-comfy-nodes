@@ -548,6 +548,6 @@ def test_found_assets_load_and_stay_cached_for_one_account(comfy: Comfy) -> None
     theirs = _run(comfy, lou, graph)
     assert theirs["status"]["status_str"] == "success", theirs["status"]
     assert {"1", "2", "4", "5"}.isdisjoint(_cached(theirs))
-    nothing = _run(comfy, kai, {"1": _find(name="nothing like it"), "2": graph["2"]})
+    nothing = _run(comfy, kai, graph | {"1": _find(name="nothing like it")})
     assert nothing["status"]["status_str"] == "error"
     assert "No ZeroGen asset matches" in str(nothing["status"]["messages"])
