@@ -170,10 +170,10 @@ class ZeroGenWorkflowProbe(io.ComfyNode):
     @classmethod
     def execute(cls, nonce: int) -> io.NodeOutput:
         workflow = (cls.hidden.extra_pnginfo or {}).get("workflow")
-        named, unnamed = _pack_module("provenance").named_workflow(
+        named, left_out = _pack_module("provenance").named_workflow(
             workflow, _host().node_definition
         )
-        report = {"workflow": named, "unnamed": unnamed}
+        report = {"workflow": named, "left_out": left_out}
         return io.NodeOutput(ui={"zerogen_workflow": [report]})
 
 

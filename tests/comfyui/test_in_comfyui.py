@@ -543,31 +543,50 @@ def test_saved_media_lands_in_the_library_organized(comfy: Comfy) -> None:
 def test_a_workflow_is_named_from_this_comfyui_s_definitions(comfy: Comfy) -> None:
     noa = _new_user(comfy, "noa")
 
+    calls = iter(range(1, 100))
+
     def recorded(*nodes: dict[str, Any]) -> dict[str, Any]:
         workflow = {"nodes": [{"id": i, **node} for i, node in enumerate(nodes, 1)]}
-        graph = {"1": {"class_type": "ZeroGenTest_Workflow", "inputs": {"nonce": len(nodes)}}}
+        nonce = next(calls)  # a new input each time, so ComfyUI doesn't reuse the last report
+        graph = {"1": {"class_type": "ZeroGenTest_Workflow", "inputs": {"nonce": nonce}}}
         done = _run(comfy, noa, graph, extra_pnginfo={"workflow": workflow})
         assert done["status"]["status_str"] == "success", done["status"]
         (report,) = done["outputs"]["1"]["zerogen_workflow"]
         return report
 
-    sampler = {
-        "type": "KSampler",
-        "widgets_values": [5, "randomize", 20, 8.0, "euler", "normal", 1.0],
-    }
+    def node(kind: str, **named: Any) -> dict[str, Any]:
+        return {"type": kind, "widgets_values": list(named.values()), "widgets_values_named": named}
+
+    sampler = node(
+        "KSampler",
+        seed=5,
+        control_after_generate="randomize",
+        steps=20,
+        cfg=8.0,
+        sampler_name="euler",
+        scheduler="normal",
+        denoise=1.0,
+    )
     report = recorded(
         sampler,
-        {"type": "EmptyLatentImage", "widgets_values": [512, 512, 1]},
-        {"type": "LoadImage", "widgets_values": ["example.png", "image"]},
-        {"type": "ZeroGenTest_Keyed", "widgets_values": ["fog, sk-abcdefghijklmn", "secret"]},
-        {"type": "Note", "widgets_values": ["call me"]},
+        node("EmptyLatentImage", width=512, height=512, batch_size=1),
+        node("LoadImage", image="example.png", upload="image"),
+        node("ZeroGenTest_Keyed", prompt="fog, sk-abcdefghijklmn", api_key="secret"),
+        node("Note", text="call me"),
     )
-    assert report["unnamed"] is None
-    values = [node["widgets_values"] for node in report["workflow"]["nodes"]]
-    assert values[0] == sampler["widgets_values"] and values[1] == [512, 512, 1]
-    assert values[3] == ["fog, [removed by ZeroGen]", ""] and values[4] == [""]
-    short = recorded({"type": "KSampler", "widgets_values": [5, "randomize", 20]})
-    assert short == {"workflow": None, "unnamed": "KSampler"}
+    assert report["left_out"] is None
+    nodes = report["workflow"]["nodes"]
+    assert nodes[0]["widgets_values"] == sampler["widgets_values"]
+    assert nodes[3]["widgets_values"] == ["fog, [removed by ZeroGen]", ""]
+    assert nodes[3]["widgets_values_named"]["api_key"] == ""
+    assert nodes[4]["widgets_values"] == [""]
+    unknown = recorded(node("KSampler", seed=5, sampler="euler"))
+    assert unknown == {
+        "workflow": None,
+        "left_out": "workflow left out: couldn't name the settings of KSampler",
+    }
+    positional = recorded({"type": "ZeroGenTest_Keyed", "widgets_values": ["fog", "secret"]})
+    assert positional["workflow"] is None and "update ComfyUI to 0.33.2" in positional["left_out"]
 
 
 def _preview(images: list[Any]) -> dict[str, Any]:

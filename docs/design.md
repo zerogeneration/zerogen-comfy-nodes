@@ -665,6 +665,18 @@ Declared provenance is a claim the client makes, not something ZeroGen
 observed, like a declared `face-reference` (ADR-0027, 2026-10-16 amendment).
 The lineage view should show it as declared.
 
+**Update, 2026-12-12: workflows are named from the frontend's names only.**
+A UI workflow stores each node's settings by position, and the pack names
+them before scrubbing. It uses only the names the frontend saves beside the
+values (`widgets_values_named`, written since frontend 1.49, first pinned by
+ComfyUI 0.33.2), each checked against the server's node definitions:
+subgraph values through the nodes inside `definitions.subgraphs`, a
+primitive's value through the setting it's wired to, following Reroutes. A
+name ComfyUI doesn't define leaves the workflow out. Matching values to
+definitions by position was dropped. The pack's minimum stays ComfyUI
+0.18.1: on an older frontend the file is saved and declared without its
+workflow, and the node says to update ComfyUI.
+
 ## 5. Execution model
 
 ### Blocking, async and the queue
