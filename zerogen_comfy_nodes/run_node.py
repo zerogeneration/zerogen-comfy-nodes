@@ -145,14 +145,9 @@ async def _body(
         if value is not None:
             inputs += [(role, asset) for asset in await _input_assets(uploads, socket, value)]
     seed = _seed(schema, values.take)
-    folder_path = values.folder.strip()
-    project_id = await session.destinations.project(project)
-    if folder_path:
-        folder_id = await session.destinations.folder(project, folder_path)
-    elif not await session.destinations.sandboxed():
-        folder_id = session.settings.folder if not values.project.strip() else None
-    else:
-        folder_id = None
+    project_id, folder_id = await session.destinations.place(
+        values.project, values.folder, session.settings
+    )
     return build(
         model=values.model_id,
         prompt=values.prompt or None,

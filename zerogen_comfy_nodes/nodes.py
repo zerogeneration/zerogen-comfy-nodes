@@ -19,14 +19,20 @@ from .library_node import (
     SORTS,
     TYPES,
     FindValues,
+    SaveValues,
     asset_to_load,
     check_asset_id,
     check_find,
     find_assets,
+    label_ids,
+    label_names,
     load_asset,
+    organize,
+    save_to_library,
 )
 from .models import PICKER
 from .outputs import AssetRef, decode_audio, decode_image
+from .provenance import declaration
 from .run_node import (
     IMAGE_ROLES,
     MAX_COUNT,
@@ -37,6 +43,7 @@ from .run_node import (
     run_image,
     run_video,
 )
+from .uploads import saved_media
 
 Asset = io.Custom("ZEROGEN_ASSET")
 """A tuple of `outputs.AssetRef`: a run's outputs, or assets from the Library."""
@@ -552,4 +559,134 @@ class ZeroGenFindAssets(io.ComfyNode):
         )
 
 
-NODES = [ZeroGenImage, ZeroGenVideo, ZeroGenLoadAsset, ZeroGenFindAssets]
+def _labels(tooltip: str) -> io.String.Input:
+    return io.String.Input("labels", default="", tooltip=tooltip)
+
+
+class ZeroGenSaveToLibrary(io.ComfyNode):
+    @classmethod
+    def define_schema(cls) -> io.Schema:
+        return io.Schema(
+            node_id="ZeroGenSaveToLibrary",
+            display_name="ZeroGen Save to Library",
+            category="ZeroGen",
+            description=(
+                "Saves images, a video or audio to your ZeroGen Library, with a record of how "
+                "ComfyUI made them. A file the project already has is reused."
+            ),
+            inputs=[
+                io.MultiType.Input(
+                    io.Image.Input("media"),
+                    types=[io.Video, io.Audio],
+                    tooltip="Each frame of an image batch, and each audio clip, is one asset.",
+                ),
+                *_destination("SH010/comps"),
+                io.String.Input(
+                    "filename_prefix",
+                    default="ComfyUI",
+                    tooltip="Starts each asset's name; the file's hash ends it.",
+                ),
+                _labels("Label names to add, separated by commas."),
+                io.Boolean.Input("favorite", default=False, tooltip="On marks each a favorite."),
+                Asset.Input(
+                    "sources",
+                    optional=True,
+                    tooltip=(
+                        "Library assets this was made from, such as a run node's outputs. Load "
+                        "Asset nodes upstream count without wiring."
+                    ),
+                ),
+            ],
+            outputs=[Asset.Output("assets")],
+            hidden=[io.Hidden.unique_id, io.Hidden.prompt, io.Hidden.extra_pnginfo],
+            is_output_node=True,
+        )
+
+    @classmethod
+    async def execute(
+        cls,
+        media: Any,
+        project: str,
+        folder: str,
+        filename_prefix: str,
+        labels: str,
+        favorite: bool,
+        sources: Any = None,
+    ) -> io.NodeOutput:
+        files = await asyncio.to_thread(saved_media, media, filename_prefix)
+        extra = cls.hidden.extra_pnginfo
+        declared = declaration(
+            graph=cls.hidden.prompt,
+            node_id=cls.hidden.unique_id,
+            workflow=extra.get("workflow") if isinstance(extra, dict) else None,
+            sources=sources,
+            prompt_id=host.running_prompt_id(),
+            comfyui_version=host.comfyui_version(),
+            keep_workflow=not host.metadata_disabled(),
+        )
+        values = SaveValues(project, folder, labels, favorite)
+        async with host.node_session(cls.hidden.unique_id) as session:
+            try:
+                saved = await save_to_library(session, values, files, declared)
+            except BaseException as error:
+                session.report(error)
+                raise
+            session.progress.end(saved.summary())
+        preview = ui.PreviewImage(media, cls=cls) if isinstance(media, torch.Tensor) else None
+        return io.NodeOutput(saved.assets, ui=preview)
+
+
+class ZeroGenOrganize(io.ComfyNode):
+    @classmethod
+    def define_schema(cls) -> io.Schema:
+        return io.Schema(
+            node_id="ZeroGenOrganize",
+            display_name="ZeroGen Organize",
+            category="ZeroGen",
+            description=(
+                "Adds labels, a folder and the favorite to ZeroGen Library assets, and passes "
+                "them on. Never removes any."
+            ),
+            inputs=[
+                Asset.Input("assets"),
+                _labels("Label names to add, separated by commas."),
+                io.String.Input(
+                    "folder",
+                    default="",
+                    tooltip=(
+                        "A folder path, such as SH010/review, made if needed in each asset's "
+                        "project. Blank files nothing."
+                    ),
+                ),
+                io.Boolean.Input(
+                    "favorite",
+                    default=False,
+                    tooltip="On marks each a favorite; off leaves it as it is.",
+                ),
+            ],
+            outputs=[Asset.Output("assets")],
+            hidden=[io.Hidden.unique_id],
+            is_output_node=True,
+        )
+
+    @classmethod
+    async def execute(cls, assets: Any, labels: str, folder: str, favorite: bool) -> io.NodeOutput:
+        async with host.node_session(cls.hidden.unique_id) as session:
+            try:
+                ids = await label_ids(session, label_names(labels))
+                await organize(session, assets, ids, folder, favorite)
+            except BaseException as error:
+                session.report(error)
+                raise
+            session.progress.end(f"ZeroGen: organized {len(assets)}")
+        return io.NodeOutput(assets)
+
+
+NODES = [
+    ZeroGenImage,
+    ZeroGenVideo,
+    ZeroGenLoadAsset,
+    ZeroGenFindAssets,
+    ZeroGenSaveToLibrary,
+    ZeroGenOrganize,
+]

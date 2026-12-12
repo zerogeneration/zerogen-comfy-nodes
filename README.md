@@ -95,6 +95,30 @@ Find Assets searches on every queue. What's downstream runs again only when
 the assets found change; with a wired filter, it runs every queue. A folder
 or label that isn't there is an error: Find Assets never makes one.
 
+## ZeroGen Save to Library
+
+Saves images, a video or audio from your graph to the Library, in the
+project and folder you give it (blank uses your settings' default). Each
+frame of an image batch, and each audio clip, is its own asset, named
+`filename_prefix` and the file's hash. A video loaded from a file goes up as
+that file; anything else is encoded as an MP4. Uploads are free, and a file
+the project already has is reused rather than sent again.
+
+- **Labels and favorite.** Label names must exist (owners and admins make
+  them); a name that doesn't stops the save before anything is uploaded.
+- **How it was made.** Each save records, for ZeroGen to show: ComfyUI and
+  the pack, the local model files upstream (such as checkpoints and LoRAs),
+  the prompt, the workflow, and the Library assets it came from. Load Asset
+  nodes upstream count on their own; wire a run node's or Find Assets'
+  assets into `sources`. The workflow is scrubbed of anything that looks
+  like a key or password first, and left out with `--disable-metadata`.
+
+## ZeroGen Organize
+
+Adds labels, a folder (made if needed in each asset's project) and the
+favorite to the assets it's handed, then passes them on. It never removes a
+label, a folder or a favorite, and never makes a label.
+
 ## Settings
 
 Open **ZeroGen: Settings**, or **Settings…** in the account dialog. Each

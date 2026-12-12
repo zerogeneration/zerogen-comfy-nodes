@@ -555,3 +555,64 @@ def test_found_assets_load_and_stay_cached_for_one_account(comfy: Comfy) -> None
     nothing = _run(comfy, kai, graph | {"1": _find(name="nothing like it")})
     assert nothing["status"]["status_str"] == "error"
     assert "No ZeroGen asset matches" in str(nothing["status"]["messages"])
+
+
+def test_the_library_write_nodes_are_defined(comfy: Comfy) -> None:
+    with comfy.http() as http:
+        info = http.get("/object_info").json()
+    save, organize = info["ZeroGenSaveToLibrary"], info["ZeroGenOrganize"]
+    assert save["output_node"] is True and organize["output_node"] is True
+    assert save["input"]["required"]["media"][0] == "IMAGE,VIDEO,AUDIO"
+    assert save["input"]["optional"]["sources"][0] == "ZEROGEN_ASSET"
+    assert save["input"]["required"]["folder"][1]["zerogen_folder_picker"] == "project"
+    assert save["output"] == organize["output"] == ["ZEROGEN_ASSET"]
+    assert organize["input"]["required"]["assets"][0] == "ZEROGEN_ASSET"
+
+
+def _save(media: list[Any], **inputs: Any) -> dict[str, Any]:
+    values = {
+        "media": media,
+        "project": "",
+        "folder": "",
+        "filename_prefix": "ComfyUI",
+        "labels": "",
+        "favorite": False,
+    }
+    return {"class_type": "ZeroGenSaveToLibrary", "inputs": {**values, **inputs}}
+
+
+def test_saved_media_lands_in_the_library_organized(comfy: Comfy) -> None:
+    lena = _new_user(comfy, "lena")
+    with comfy.http(lena) as http:
+        http.post("/zerogen/key", json={"api_key": TEST_KEY}).raise_for_status()
+    frames = {"width": 16, "height": 16, "batch_size": 2, "color": 0x225588}
+    graph = {
+        "1": {"class_type": "EmptyImage", "inputs": frames},
+        "2": _save(["1", 0], filename_prefix="harness-still", labels="approved", favorite=True),
+        "3": {
+            "class_type": "ZeroGenOrganize",
+            "inputs": {
+                "assets": ["2", 0],
+                "labels": "needs-review",
+                "folder": "",
+                "favorite": False,
+            },
+        },
+        "4": _defaults(comfy, "CreateVideo", images=["1", 0], fps=8.0),
+        "5": _save(["4", 0], filename_prefix="harness-clip"),
+    }
+    workflow = {"nodes": [{"type": "Note", "widgets_values": ["zg_live_abcdefghijklmnop"]}]}
+    done = _run(comfy, lena, graph, extra_pnginfo={"workflow": workflow})
+    assert done["status"]["status_str"] == "success", done["status"]
+    assert len(done["outputs"]["2"]["images"]) == 2
+    with comfy.http(lena) as http:
+        stills = http.get("/zerogen/assets", params={"q": "harness-still"}).json()["assets"]
+        clips = http.get("/zerogen/assets", params={"q": "harness-clip"}).json()["assets"]
+    assert len(stills) == 2 and len(clips) == 1 and clips[0]["type"] == "video"
+    for still in stills:
+        assert still["favorite"] and sorted(still["labels"]) == ["approved", "needs-review"]
+    again = _run(comfy, lena, graph | {"2": _save(["1", 0], filename_prefix="harness-still")})
+    assert again["status"]["status_str"] == "success", again["status"]
+    with comfy.http(lena) as http:
+        stills = http.get("/zerogen/assets", params={"q": "harness-still"}).json()["assets"]
+    assert len(stills) == 2  # the same frames, reused

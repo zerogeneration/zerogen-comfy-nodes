@@ -186,6 +186,20 @@ def temp_folder() -> Path:
     return path
 
 
+def comfyui_version() -> str | None:
+    """ComfyUI's version, which Save to Library declares; None where ComfyUI doesn't say."""
+    try:
+        from comfyui_version import __version__
+    except ImportError:
+        return None
+    return str(__version__)
+
+
+def metadata_disabled() -> bool:
+    """Whether ComfyUI runs with `--disable-metadata`, which keeps workflows out of saves."""
+    return bool(getattr(args, "disable_metadata", False))
+
+
 def journal(user: str) -> Journal:
     return Journal(pack().credentials.folder(user) / "journal.json")
 

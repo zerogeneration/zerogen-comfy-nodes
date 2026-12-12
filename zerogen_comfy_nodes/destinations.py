@@ -2,8 +2,8 @@
 
 One `Destinations` per node execution reads what it needs once: whether the credential is a test
 one (the API sandbox, which has no folders), the organization's default project when a node names
-none, and each folder path, created with `folders.ensure_path` as needed. Run outputs, run inputs
-and (later) saves all resolve their destination here. Find Assets looks a path up with
+none, and each folder path, created with `folders.ensure_path` as needed. Run outputs, run inputs,
+saves and Organize all resolve their destination here. Find Assets looks a path up with
 `existing_folder`, which never creates one.
 """
 
@@ -18,6 +18,7 @@ if TYPE_CHECKING:
     from zerogen import AsyncZeroGen
 
     from .engine import Watcher
+    from .settings import Settings
 
 
 class Destinations:
@@ -54,6 +55,21 @@ class Destinations:
             if project.default:
                 return project.id
         raise RuntimeError("The organization has no default project.")
+
+    async def place(
+        self, project: str, folder: str, settings: Settings
+    ) -> tuple[str | None, str | None]:
+        """The project and folder IDs for a node's `project` and `folder` inputs. A blank
+        project is the settings' default project, with its default folder when the folder is
+        blank too; else the organization's default project. A test credential gets its sandbox,
+        unfiled."""
+        named = project.strip()
+        project_id = await self.project(named or settings.project)
+        if folder.strip():
+            return project_id, await self.folder(named or settings.project, folder.strip())
+        if named or await self.sandboxed():
+            return project_id, None
+        return project_id, settings.folder
 
     async def folder(self, project_id: str | None, path: str | None) -> str | None:
         """The folder at `path` in the project, created if it isn't there; None for no path,

@@ -23,6 +23,8 @@ class AssetRef:
     mime_type: str
     run_id: str | None = None
     output_index: int | None = None
+    project_id: str | None = None
+    """None when the node that made the ref didn't know it."""
 
     @property
     def kind(self) -> str:
@@ -42,7 +44,7 @@ class RunFailed(Exception):
 def outputs_of(run: Any) -> tuple[AssetRef, ...]:
     """The run's succeeded outputs, in order. Raises `RunFailed` when there are none."""
     refs = tuple(
-        AssetRef(o.asset.id, o.asset.mime_type, run.id, o.index)
+        AssetRef(o.asset.id, o.asset.mime_type, run.id, o.index, run.project_id)
         for o in run.outputs
         if o.status == "succeeded" and o.asset is not None
     )

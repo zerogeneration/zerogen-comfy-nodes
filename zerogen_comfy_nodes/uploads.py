@@ -12,6 +12,9 @@ folder (`Settings.inputs_folder`, default `ComfyUI inputs`) so a depth pass or a
 video model stays out of Unfiled. When the API can mark an upload as a hidden run input (design
 section 7, gap 2), switch it here. The API sandbox has no folders, so a test credential's inputs
 go to the sandbox unfiled.
+
+Save to Library uploads its media through `Uploads.upload` too, named by the artist's prefix
+(`saved_media`), into the destination it was given, with a declaration of how it was made.
 """
 
 from __future__ import annotations
@@ -19,12 +22,17 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import io
-from collections.abc import Callable
-from dataclasses import dataclass
+import mimetypes
+import re
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from zerogen import AsyncZeroGen
+    from zerogen.resources.uploads import ReadyUpload
+    from zerogen.types import DeclareUploadRequest
 
     from .destinations import Destinations
     from .engine import Progress, Watcher
@@ -128,6 +136,49 @@ def wav_clips(audio: Any) -> list[Media]:
     return clips
 
 
+VIDEO_TYPES = ("video/mp4", "video/quicktime", "video/webm")
+"""Video files Save to Library uploads as they are."""
+MAX_PREFIX = 100
+_UNSAFE = re.compile(r"[\x00-\x1f/:\\]")
+"""What a name can't hold: control characters and path separators."""
+
+
+def original_video(video: Any) -> Media | None:
+    """A `VIDEO` that is still the file it was loaded from, untrimmed and uncropped, as that
+    file's bytes; None for any other."""
+    source = getattr(video, "get_stream_source", lambda: None)()
+    if not isinstance(source, str):
+        return None
+    trim = getattr(video, "get_active_trim_window", None)
+    if trim is not None and tuple(trim()) != (0.0, 0.0):
+        return None
+    crop = getattr(video, "get_active_crop_rect", None)
+    if crop is not None and crop() is not None:
+        return None
+    mime_type = mimetypes.guess_type(source)[0]
+    if mime_type not in VIDEO_TYPES:
+        return None
+    path = Path(source)
+    return Media(path.read_bytes(), path.name, mime_type)
+
+
+def saved_media(value: Any, prefix: str) -> list[Media]:
+    """An `IMAGE`, `VIDEO` or `AUDIO` as files to save, each named `{prefix}_{sha256[:12]}`: a
+    PNG per frame, a video file as it is (else an MP4), or a WAV per clip."""
+    if isinstance(value, Mapping) and "waveform" in value:
+        files = wav_clips(value)
+    elif hasattr(value, "save_to") and hasattr(value, "get_components"):
+        files = [original_video(value) or mp4_video(value)]
+    else:
+        files = png_frames(value)
+    stem = _UNSAFE.sub("_", prefix.strip())[:MAX_PREFIX] or "ComfyUI"
+    named = []
+    for media in files:
+        extension = Path(media.filename).suffix or mimetypes.guess_extension(media.mime_type) or ""
+        named.append(replace(media, filename=f"{stem}_{media.sha256[:12]}{extension}"))
+    return named
+
+
 class Uploads:
     """Uploads for one node's run, into one project."""
 
@@ -151,10 +202,20 @@ class Uploads:
     async def media(self, media: Media) -> str:
         """Uploads `media`, or finds the identical file already in the project, and returns the
         Library asset to send as a run input."""
-        project_id = await self._destinations.project(self._project_id)
         folder_id = await self._destinations.folder(self._project_id, self._inputs_folder)
+        return (await self.upload(media, folder_id)).input_asset_id
+
+    async def upload(
+        self,
+        media: Media,
+        folder_id: str | None,
+        declaration: DeclareUploadRequest | None = None,
+    ) -> ReadyUpload:
+        """Uploads `media` into the project and `folder_id`, or finds the identical file already
+        in the project. `declaration` records what it was made from and with."""
+        project_id = await self._destinations.project(self._project_id)
         self._progress.update("uploading", media.filename)
-        ready = await self._watch(
+        return await self._watch(
             self._client.uploads.upload(
                 media.data,
                 filename=media.filename,
@@ -162,9 +223,9 @@ class Uploads:
                 sha256=media.sha256,
                 project_id=project_id,
                 folder_id=folder_id,
+                declaration=declaration,
             )
         )
-        return ready.input_asset_id
 
     async def images(self, images: Any) -> list[str]:
         """Each frame of an `IMAGE` batch, uploaded in order; one asset ID per frame."""
