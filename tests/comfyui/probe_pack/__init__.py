@@ -111,28 +111,6 @@ class ZeroGenRunProbe(io.ComfyNode):
         return io.NodeOutput(ui={"zerogen_run": [report]})
 
 
-class ZeroGenSubmitProbe(io.ComfyNode):
-    """Submits a run through the pack's engine, as a run node in submit mode does, on the stub,
-    with a delay a run node can't ask for. Its output is a run node's `run`."""
-
-    @classmethod
-    def define_schema(cls) -> io.Schema:
-        return io.Schema(
-            node_id="ZeroGenTest_Submit",
-            category="ZeroGen/testing",
-            inputs=[io.String.Input("label"), io.Float.Input("delay", default=0.0)],
-            outputs=[io.Custom("ZEROGEN_RUN").Output("run")],
-            hidden=[io.Hidden.unique_id],
-        )
-
-    @classmethod
-    async def execute(cls, label: str, delay: float) -> io.NodeOutput:
-        body = {"model": "stub/still-1/generate", "prompt": label, "test": {"delaySeconds": delay}}
-        async with _host().node_session(cls.hidden.unique_id) as session:
-            result = await session.run("image", body, take=1, wait=False)
-        return io.NodeOutput(_pack_module("outputs").RunHandle(result.run.id, "image"))
-
-
 class ZeroGenUploadProbe(io.ComfyNode):
     """Uploads an IMAGE batch as a run node uploads its local inputs."""
 
@@ -205,7 +183,6 @@ class ProbeExtension(ComfyExtension):
             ZeroGenProbe,
             ZeroGenModelProbe,
             ZeroGenRunProbe,
-            ZeroGenSubmitProbe,
             ZeroGenUploadProbe,
             ZeroGenKeyedNode,
             ZeroGenWorkflowProbe,

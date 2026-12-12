@@ -66,24 +66,13 @@ settings).
   during and after a run, what the run is doing and what it cost. `max_cost_usd`
   refuses a run quoted over it; 0 uses your setting. Test credentials show
   "Test: no charge".
-- **Outputs.** `images`, the ZeroGen `assets`, `run_info`: the run, how it
-  ended, what it cost, and any failed output's error, and `run`, for ZeroGen
-  Collect.
-- **Submit and continue.** With `mode` on `submit`, the node starts the run
-  and goes on without waiting for it, so ComfyUI's queue moves on to other
-  work. Its `images` and `assets` are held back, and the nodes that take them
-  don't run; ZeroGen Collect fetches them. ZeroGen Video has the same mode.
-
-## ZeroGen Collect
-
-Fetches the results of a run that a ZeroGen Image or Video node submitted:
-images or videos, the ZeroGen `assets` and `run_info`, as the run node returns
-them in `wait` mode. It reads the run once. While the run is still going, the
-node says so, holds back what's downstream, and doesn't wait; queue again with
-the same take to collect it. In `submit` mode a run node's `take` stays fixed
-until you bump it, and `wait` restores its control after generate.
-A failed or cancelled run with no outputs stops the node with its error, and
-so does a run your account can't read, such as another organization's.
+- **Outputs.** `images`, the ZeroGen `assets`, and `run_info`: the run, how it
+  ended, what it cost, and any failed output's error.
+- **Submit mode.** With `mode` on `submit`, the node starts the run and lets
+  ComfyUI's queue go on without it; `run_info` says where the results will
+  land, and the nodes that take its `images` and `assets` don't run. Pick the
+  results up from the Library later with ZeroGen Load Asset or Find Assets;
+  ZeroGen Video has the same mode.
 
 ## ZeroGen Load Asset
 

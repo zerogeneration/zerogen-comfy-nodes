@@ -11,9 +11,9 @@ recommendations 4 and 8).
   retried with the same idempotency key, so a lost response never starts a second run.
 - On Cancel, a run in flight is cancelled in ZeroGen, or left to finish there when the settings
   say so. A run left to finish stays in the journal, so queuing the request again picks it up.
-- A request that doesn't wait (submit and continue, revision item 3) returns once its run has
-  started, or once the journal's run for the same request and take is read; ZeroGen Collect
-  fetches the results on a later queue.
+- A request that doesn't wait (submit mode, revision item 3) returns once its run has started, or
+  once the journal's run for the same request and take is read. Its outputs land in the Library,
+  and a Cancel from then on leaves the run alone.
 
 Nothing here imports ComfyUI: `host` supplies the interrupt check and where progress goes.
 """

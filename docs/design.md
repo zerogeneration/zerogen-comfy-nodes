@@ -58,6 +58,9 @@ These changes replace the body where they differ.
    panel, fetch the results on a later queue, so cloud runs don't hold
    ComfyUI's queue. Blocking stays available. The journal makes collecting
    cheap.
+   - 2026-12-11: Collect was dropped from the first release. Submit-mode
+     results are picked up from the Library with Load Asset or Find Assets,
+     and the Library panel later adds "done, drag it in".
 4. **Run inputs stay out of the shared Library.** Local media uploaded only to
    feed a run is intermediate and hidden from the Library. This is a release
    requirement, not a follow-up. It needs an API change: gap 2's

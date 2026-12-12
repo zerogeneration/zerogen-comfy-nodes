@@ -10,7 +10,6 @@ from __future__ import annotations
 import asyncio
 import functools
 from collections.abc import Sequence
-from pathlib import Path
 from typing import Any
 
 import torch
@@ -47,7 +46,6 @@ from .run_node import (
     VIDEO_ROLES,
     RunValues,
     check_values,
-    collect,
     run_image,
     run_video,
     submit_run,
@@ -56,8 +54,6 @@ from .settings import Capability
 
 Asset = io.Custom("ZEROGEN_ASSET")
 """A tuple of `outputs.AssetRef`: a run's outputs, or assets from the Library."""
-Run = io.Custom("ZEROGEN_RUN")
-"""An `outputs.RunHandle`: a run a run node started, for ZeroGen Collect."""
 
 MAX_TAKE = 2**31 - 1
 TAKE = "take"
@@ -107,16 +103,16 @@ def _held() -> ExecutionBlocker:
 
 
 async def _submit(node_id: str, values: RunValues, capability: Capability) -> io.NodeOutput:
-    """A run node in submit mode: the run's handle and info, with its media held back for
-    ZeroGen Collect."""
+    """A run node in submit mode: the run's info, with its media and assets held back, since
+    they aren't there yet."""
     async with host.node_session(node_id) as session:
         try:
             submitted = await submit_run(session, values, capability)
         except BaseException as error:
             session.report(error)
             raise
-        session.progress.end(f"ZeroGen: {submitted.info}; ZeroGen Collect fetches the results.")
-    return io.NodeOutput(_held(), _held(), submitted.info, submitted.run)
+        session.progress.end(f"ZeroGen: {submitted.info}")
+    return io.NodeOutput(_held(), _held(), submitted.info)
 
 
 def _destination(example: str) -> list[io.Input]:
@@ -197,7 +193,6 @@ class ZeroGenImage(io.ComfyNode):
                 io.Image.Output("images"),
                 Asset.Output("assets"),
                 io.String.Output("run_info"),
-                Run.Output("run", tooltip="The run, for ZeroGen Collect."),
             ],
             hidden=[io.Hidden.unique_id],
             is_output_node=True,
@@ -253,7 +248,6 @@ class ZeroGenImage(io.ComfyNode):
             images,
             result.assets,
             result.info,
-            result.run,
             ui=with_assets(ui.PreviewImage(images, cls=cls), result.assets),
         )
 
@@ -327,7 +321,6 @@ class ZeroGenVideo(io.ComfyNode):
                 io.Video.Output("video", is_output_list=True, tooltip="One per output."),
                 Asset.Output("assets"),
                 io.String.Output("run_info"),
-                Run.Output("run", tooltip="The run, for ZeroGen Collect."),
             ],
             hidden=[io.Hidden.unique_id],
             is_output_node=True,
@@ -379,93 +372,16 @@ class ZeroGenVideo(io.ComfyNode):
                 session.report(error)
                 raise
             session.progress.end(f"ZeroGen: {result.info}")
-        videos, previews = _videos(result.files)
+        videos = [InputImpl.VideoFromFile(str(path)) for path in result.files]
+        previews = [
+            ui.SavedResult(path.name, host.TEMP_SUBFOLDER, io.FolderType.temp)
+            for path in result.files
+        ]
         return io.NodeOutput(
             videos,
             result.assets,
             result.info,
-            result.run,
-            ui=with_assets(previews, result.assets),
-        )
-
-
-def _videos(files: tuple[Path, ...]) -> tuple[list[Any], ui.PreviewVideo]:
-    """Downloaded videos as `VIDEO`s, which decode lazily, and their previews."""
-    videos = [InputImpl.VideoFromFile(str(path)) for path in files]
-    previews = [
-        ui.SavedResult(path.name, host.TEMP_SUBFOLDER, io.FolderType.temp) for path in files
-    ]
-    return videos, ui.PreviewVideo(previews)
-
-
-_STILL_RUNNING: dict[tuple[str, str], int] = {}
-"""How often each Collect node, for each account, found its run still going. It's part of the
-node's fingerprint, so the next queue reads the run again instead of taking "still running"
-from ComfyUI's cache."""
-
-
-class ZeroGenCollect(io.ComfyNode):
-    @classmethod
-    def define_schema(cls) -> io.Schema:
-        return io.Schema(
-            node_id="ZeroGenCollect",
-            display_name="ZeroGen Collect",
-            category="ZeroGen",
-            description=(
-                "Fetches the results of a run a ZeroGen node started. While the run is still "
-                "going, says so and holds back what's downstream; queue again to collect it."
-            ),
-            inputs=[Run.Input("run", tooltip="A run from a ZeroGen Image or Video node.")],
-            outputs=[
-                io.Image.Output("images", tooltip="Set for an image run."),
-                io.Video.Output(
-                    "video", is_output_list=True, tooltip="Set for a video run; one per output."
-                ),
-                Asset.Output("assets"),
-                io.String.Output("run_info"),
-            ],
-            hidden=[io.Hidden.unique_id],
-            is_output_node=True,
-        )
-
-    @classmethod
-    def fingerprint_inputs(cls, **inputs: Any) -> Any:
-        whom = host.fingerprint()
-        return [whom, _STILL_RUNNING.get((whom, cls.hidden.unique_id), 0)]
-
-    @classmethod
-    async def execute(cls, run: Any) -> io.NodeOutput:
-        folder = host.temp_folder()
-        async with host.node_session(cls.hidden.unique_id) as session:
-            try:
-                collected = await collect(session, run, folder)
-            except BaseException as error:
-                session.report(error)
-                raise
-            if not collected.ended:
-                key = (host.fingerprint(), cls.hidden.unique_id)
-                _STILL_RUNNING[key] = _STILL_RUNNING.get(key, 0) + 1
-                session.progress.end(
-                    f"ZeroGen: {collected.info}; queue again with the same take to collect it."
-                )
-                return io.NodeOutput(_held(), _held(), _held(), collected.info)
-            session.progress.end(f"ZeroGen: {collected.info}")
-        if run.capability == "video":
-            videos, previews = _videos(collected.files)
-            return io.NodeOutput(
-                _held(),
-                videos,
-                collected.assets,
-                collected.info,
-                ui=with_assets(previews, collected.assets),
-            )
-        images = torch.from_numpy(collected.frames)
-        return io.NodeOutput(
-            images,
-            _held(),
-            collected.assets,
-            collected.info,
-            ui=with_assets(ui.PreviewImage(images, cls=cls), collected.assets),
+            ui=with_assets(ui.PreviewVideo(previews), result.assets),
         )
 
 
@@ -824,7 +740,6 @@ class ZeroGenOrganize(io.ComfyNode):
 NODES = [
     ZeroGenImage,
     ZeroGenVideo,
-    ZeroGenCollect,
     ZeroGenLoadAsset,
     ZeroGenFindAssets,
     ZeroGenSaveToLibrary,

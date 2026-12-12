@@ -12,6 +12,8 @@ from __future__ import annotations
 import asyncio
 from typing import TYPE_CHECKING
 
+from zerogen import ZeroGenError
+
 from .library import PAGE_SIZE, folder_paths
 
 if TYPE_CHECKING:
@@ -28,6 +30,7 @@ class Destinations:
         self._lock = asyncio.Lock()
         self._sandboxed: bool | None = None
         self._default_project: str | None = None
+        self._names: dict[str, str] = {}
         self._folders: dict[tuple[str, str], str] = {}
 
     async def sandboxed(self) -> bool:
@@ -53,6 +56,7 @@ class Destinations:
     async def _find_default_project(self) -> str:
         async for project in self._client.projects.list():
             if project.default:
+                self._names[project.id] = project.name
                 return project.id
         raise RuntimeError("The organization has no default project.")
 
@@ -70,6 +74,32 @@ class Destinations:
         if named or await self.sandboxed():
             return project_id, None
         return project_id, settings.folder
+
+    async def describe(self, project: str, folder: str, settings: Settings) -> str:
+        """Where `place` puts a node's work, as the Library shows it: a folder path in a project
+        named as the artist knows it."""
+        if await self.sandboxed():
+            return "your test sandbox"
+        named = project.strip()
+        project_id = await self.project(named or settings.project)
+        assert project_id is not None
+        if folder.strip():
+            where = folder.strip()
+        elif not named and settings.folder:
+            where = "your default folder"
+        else:
+            where = "Unfiled"
+        return f"{where} in {await self._name(project_id)}"
+
+    async def _name(self, project_id: str) -> str:
+        """The project's name, or its ID when this account can't read it."""
+        if project_id not in self._names:
+            try:
+                project = await self._watch(self._client.projects.get(project_id))
+            except ZeroGenError:
+                return project_id
+            self._names[project_id] = project.name
+        return self._names[project_id]
 
     async def folder(self, project_id: str | None, path: str | None) -> str | None:
         """The folder at `path` in the project, created if it isn't there; None for no path,
