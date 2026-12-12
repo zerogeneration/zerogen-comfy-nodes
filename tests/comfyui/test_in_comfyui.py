@@ -585,9 +585,12 @@ def test_saved_media_lands_in_the_library_organized(comfy: Comfy) -> None:
     lena = _new_user(comfy, "lena")
     with comfy.http(lena) as http:
         http.post("/zerogen/key", json={"api_key": TEST_KEY}).raise_for_status()
-    frames = {"width": 16, "height": 16, "batch_size": 2, "color": 0x225588}
+    blue = {"width": 16, "height": 16, "batch_size": 1, "color": 0x225588}
+    red = blue | {"color": 0x882255}
     graph = {
-        "1": {"class_type": "EmptyImage", "inputs": frames},
+        "6": {"class_type": "EmptyImage", "inputs": blue},
+        "7": {"class_type": "EmptyImage", "inputs": red},
+        "1": _defaults(comfy, "ImageBatch", image1=["6", 0], image2=["7", 0]),
         "2": _save(["1", 0], filename_prefix="harness-still", labels="approved", favorite=True),
         "3": {
             "class_type": "ZeroGenOrganize",
