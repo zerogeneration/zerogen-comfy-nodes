@@ -43,7 +43,6 @@ from .run_node import (
     run_image,
     run_video,
 )
-from .uploads import saved_media
 
 Asset = io.Custom("ZEROGEN_ASSET")
 """A tuple of `outputs.AssetRef`: a run's outputs, or assets from the Library."""
@@ -603,6 +602,11 @@ class ZeroGenSaveToLibrary(io.ComfyNode):
         )
 
     @classmethod
+    def fingerprint_inputs(cls, **inputs: Any) -> str:
+        # Another user or account saves again, into their own Library.
+        return host.fingerprint()
+
+    @classmethod
     async def execute(
         cls,
         media: Any,
@@ -613,7 +617,6 @@ class ZeroGenSaveToLibrary(io.ComfyNode):
         favorite: bool,
         sources: Any = None,
     ) -> io.NodeOutput:
-        files = await asyncio.to_thread(saved_media, media, filename_prefix)
         extra = cls.hidden.extra_pnginfo
         declared = declaration(
             graph=cls.hidden.prompt,
@@ -624,10 +627,10 @@ class ZeroGenSaveToLibrary(io.ComfyNode):
             comfyui_version=host.comfyui_version(),
             keep_workflow=not host.metadata_disabled(),
         )
-        values = SaveValues(project, folder, labels, favorite)
+        values = SaveValues(project, folder, filename_prefix, labels, favorite)
         async with host.node_session(cls.hidden.unique_id) as session:
             try:
-                saved = await save_to_library(session, values, files, declared)
+                saved = await save_to_library(session, values, media, declared)
             except BaseException as error:
                 session.report(error)
                 raise
@@ -668,6 +671,10 @@ class ZeroGenOrganize(io.ComfyNode):
             hidden=[io.Hidden.unique_id],
             is_output_node=True,
         )
+
+    @classmethod
+    def fingerprint_inputs(cls, **inputs: Any) -> str:
+        return host.fingerprint()
 
     @classmethod
     async def execute(cls, assets: Any, labels: str, folder: str, favorite: bool) -> io.NodeOutput:

@@ -29,7 +29,6 @@ from .engine import NodeSession
 from .outputs import AssetRef
 from .provenance import Declaration
 from .run_node import SAFE_ID, download_file
-from .uploads import Media
 
 T = TypeVar("T")
 
@@ -79,6 +78,7 @@ class SaveValues:
 
     project: str = ""
     folder: str = ""
+    filename_prefix: str = "ComfyUI"
     labels: str = ""
     favorite: bool = False
 
@@ -204,24 +204,25 @@ async def load_asset(session: NodeSession, asset_id: str, folder: Path) -> Loade
 
 
 async def save_to_library(
-    session: NodeSession, values: SaveValues, files: Sequence[Media], declared: Declaration
+    session: NodeSession, values: SaveValues, media: Any, declared: Declaration
 ) -> Saved:
-    """Uploads `files` into the destination with the declaration, or finds each already in the
-    project, then labels and favorites them."""
+    """Uploads `media` (an `IMAGE`, `VIDEO` or `AUDIO`) into the destination with the
+    declaration, or finds each file already in the project, then labels and favorites them."""
     labels = await label_ids(session, label_names(values.labels))
     project = values.project.strip() or session.settings.project
     _, folder_id = await session.destinations.place(values.project, values.folder, session.settings)
     uploads = session.uploads(project)
+    files = await uploads.saving(media, values.filename_prefix)
     refs: list[AssetRef] = []
     existing = 0
     undeclared = 0
-    for index, media in enumerate(files, 1):
+    for index, file in enumerate(files, 1):
         session.progress.update("saving", f"{index} of {len(files)}")
-        ready = await uploads.upload(media, folder_id, declared.body)
+        ready = await uploads.upload(file, folder_id, declared.body)
         existing += ready.run_id is None
         undeclared += not ready.declaration_recorded
         refs.append(
-            AssetRef(ready.input_asset_id, media.mime_type, ready.run_id, None, ready.project_id)
+            AssetRef(ready.input_asset_id, file.mime_type, ready.run_id, None, ready.project_id)
         )
     await organize(session, refs, labels, folder="", favorite=values.favorite)
     notes = list(declared.notes)

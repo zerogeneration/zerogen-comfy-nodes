@@ -244,7 +244,13 @@ class Uploads:
         """Each clip of an `AUDIO` batch, uploaded in order; one asset ID per clip."""
         return [await self.media(clip) for clip in await self._encode(wav_clips, audio)]
 
-    async def _encode(self, encode: Callable[[Any], list[Media]], value: Any) -> list[Media]:
+    async def saving(self, value: Any, prefix: str) -> list[Media]:
+        """Save to Library's `IMAGE`, `VIDEO` or `AUDIO` as files (`saved_media`)."""
+        return await self._encode(lambda v: saved_media(v, prefix), value, "encoding")
+
+    async def _encode(
+        self, encode: Callable[[Any], list[Media]], value: Any, step: str = "encoding inputs"
+    ) -> list[Media]:
         """Encodes off the event loop, watched, so Cancel needn't wait for a long batch."""
-        self._progress.update("encoding inputs")
+        self._progress.update(step)
         return await self._watch(asyncio.to_thread(encode, value))

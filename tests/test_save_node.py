@@ -29,7 +29,7 @@ from zerogen_comfy_nodes.outputs import AssetRef
 from zerogen_comfy_nodes.provenance import REMOVED, Declaration, declaration, scrub
 from zerogen_comfy_nodes.settings import DEFAULTS, Settings
 from zerogen_comfy_nodes.stub import VIDEO, StubApi
-from zerogen_comfy_nodes.uploads import Media, saved_media
+from zerogen_comfy_nodes.uploads import saved_media
 from zerogen_comfy_nodes.version import __version__
 
 T = TypeVar("T")
@@ -60,7 +60,7 @@ def run(
 def save(
     factory: ClientFactory,
     tmp_path: Path,
-    files: list[Media],
+    media: Any,
     declared: Declaration | None = None,
     settings: Settings = DEFAULTS,
     **values: Any,
@@ -69,14 +69,14 @@ def save(
     return run(
         factory,
         tmp_path,
-        lambda s: save_to_library(s, SaveValues(**values), files, declared),
+        lambda s: save_to_library(s, SaveValues(**values), media, declared),
         settings,
     )
 
 
-def frames(*colors: float) -> list[Media]:
-    batch = np.stack([np.full((4, 6, 3), color, dtype=np.float32) for color in colors])
-    return saved_media(batch, "shot")
+def frames(*colors: float) -> Any:
+    """An `IMAGE` batch, one solid frame per color."""
+    return np.stack([np.full((4, 6, 3), color, dtype=np.float32) for color in colors])
 
 
 @pytest.fixture
@@ -86,7 +86,7 @@ def live(credentials: CredentialStore) -> None:
 
 # ---------------------------------------------------------------------- what's saved
 def test_each_frame_and_clip_is_a_file_named_by_prefix_and_hash() -> None:
-    first, second = frames(0.2, 0.8)
+    first, second = saved_media(frames(0.2, 0.8), "shot")
     assert first.mime_type == "image/png" and first.filename == f"shot_{first.sha256[:12]}.png"
     assert first.sha256 != second.sha256
     audio = {"waveform": np.zeros((2, 1, 50), dtype=np.float32), "sample_rate": 8000}
@@ -232,14 +232,16 @@ def test_scrub_leaves_ordinary_values() -> None:
 def test_a_save_uploads_declared_into_the_folder_labelled_and_favorite(
     factory: ClientFactory, tmp_path: Path, stub: StubApi
 ) -> None:
-    files = frames(0.1, 0.9)
+    batch = frames(0.1, 0.9)
+    files = saved_media(batch, "shot")
     plate = stub.add_asset("plate.png")
     graph = GRAPH | {"4": {"class_type": "ZeroGenLoadAsset", "inputs": {"asset_id": plate}}}
     saved = save(
         factory,
         tmp_path,
-        files,
+        batch,
         declare(graph=graph, sources=None),
+        filename_prefix="shot",
         folder="SH010/comps",
         labels="Approved, needs-review",
         favorite=True,
@@ -260,9 +262,8 @@ def test_a_save_uploads_declared_into_the_folder_labelled_and_favorite(
 def test_saving_again_reuses_the_file_and_keeps_its_record(
     factory: ClientFactory, tmp_path: Path, stub: StubApi
 ) -> None:
-    files = frames(0.5)
-    first = save(factory, tmp_path, files)
-    again = save(factory, tmp_path, files)
+    first = save(factory, tmp_path, frames(0.5))
+    again = save(factory, tmp_path, frames(0.5), filename_prefix="renamed")
     assert again.assets[0].id == first.assets[0].id and again.assets[0].run_id is None
     assert again.summary() == (
         "ZeroGen: saved 1, 1 already in the Library; kept the record ZeroGen already had for 1"
@@ -274,9 +275,9 @@ def test_saving_again_reuses_the_file_and_keeps_its_record(
 def test_a_file_uploaded_without_a_record_is_declared_when_saved(
     factory: ClientFactory, tmp_path: Path, stub: StubApi
 ) -> None:
-    files = frames(0.3)
-    plain = stub.add_asset("input.png", data=files[0].data)
-    saved = save(factory, tmp_path, files, declare(graph=None, sources=None))
+    (file,) = saved_media(frames(0.3), "ComfyUI")
+    plain = stub.add_asset("input.png", data=file.data)
+    saved = save(factory, tmp_path, frames(0.3), declare(graph=None, sources=None))
     assert saved.assets[0].id == plain and saved.summary() == (
         "ZeroGen: saved 1, 1 already in the Library"
     )
