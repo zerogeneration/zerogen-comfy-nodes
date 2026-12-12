@@ -677,6 +677,16 @@ definitions by position was dropped. The pack's minimum stays ComfyUI
 0.18.1: on an older frontend the file is saved and declared without its
 workflow, and the node says to update ComfyUI.
 
+**Update, 2026-12-12: keys are found by the platform's redactor.** The
+pattern list above (`zg_`, `sk-`, `AIza` and so on) is replaced by a port of
+the platform's redactor (`redaction.py`): its hand-written rules for
+ZeroGen's keys, PEM blocks, JWTs, Bearer tokens and credentials in URLs and
+assignments, and 393 provider rules generated from Betterleaks v1.9.0 (MIT)
+by `scripts/generate_credential_rules.py`, each screened for backtracking.
+It runs on every string in the workflow, both copies of each setting under
+the setting's names, and on the node's status line and logged errors.
+Credential-named settings are judged by the platform's field-name rule.
+
 **Update, 2026-12-13: the frontend's names are trusted.** Checking names
 against the definitions left out workflows whose nodes add widgets in the
 frontend, such as CustomCombo's `option1` and custom packs' frontend-only

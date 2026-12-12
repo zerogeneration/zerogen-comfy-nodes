@@ -37,6 +37,7 @@ from .body import request_key
 from .destinations import Destinations
 from .journal import IN_FLIGHT, REUSED, Journal
 from .money import usd
+from .redaction import redact_error, redact_text
 from .settings import Capability, OnCancel, Settings
 from .uploads import Uploads
 
@@ -99,10 +100,11 @@ class Watcher:
 # ---------------------------------------------------------------------- progress
 class Progress:
     """The line under the node, said once a second: what the run is doing, for how long, how
-    many outputs are ready, and the quote."""
+    many outputs are ready, and the quote. Every line is said with credentials removed, as error
+    text can carry them."""
 
     def __init__(self, say: Callable[[str], None]) -> None:
-        self.say = say
+        self._say = say
         self.started = time.monotonic()
         self.status = "starting"
         self.detail = ""
@@ -121,6 +123,9 @@ class Progress:
         parts = [f"ZeroGen: {self.status}", f"{seconds // 60}:{seconds % 60:02d}"]
         parts += [part for part in (self.detail, self.money) if part]
         return " · ".join(parts)
+
+    def say(self, text: str) -> None:
+        self._say(redact_text(text))
 
     def end(self, text: str) -> None:
         """The node's last line, which stays: the ticker says nothing after it."""
@@ -414,7 +419,10 @@ async def _recover(client: AsyncZeroGen, create: _Create, key: str, journal: Jou
             )
         )
     except BaseException as error:  # report it; the interrupt still propagates
-        log.warning("ZeroGen Nodes: couldn't find the run a cancelled create started: %s", error)
+        log.warning(
+            "ZeroGen Nodes: couldn't find the run a cancelled create started: %s",
+            redact_error(error),
+        )
         return None
     journal.started(key, started.id, started.status)
     return None if has_ended(started) else started.id
@@ -431,7 +439,7 @@ async def _on_cancel(
             asyncio.wait_for(client.runs.cancel(run_id), CANCEL_SECONDS)
         )
     except BaseException as error:  # report it; the interrupt still propagates
-        log.warning("ZeroGen Nodes: couldn't cancel run %s: %s", run_id, error)
+        log.warning("ZeroGen Nodes: couldn't cancel run %s: %s", run_id, redact_error(error))
         progress.end(f"ZeroGen: couldn't cancel {run_id}; it may still finish and be charged.")
         return
     journal.status(run_id, cancelled.status)

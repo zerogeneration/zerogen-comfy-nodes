@@ -118,10 +118,11 @@ the project already has is reused rather than sent again.
   nodes upstream count on their own; wire a run node's or Find Assets'
   assets into `sources`. The workflow's settings are named by the names
   ComfyUI's frontend saves beside them, including those of widgets a node
-  adds in the frontend; any named like a key or password is blanked, text
-  shaped like a known key is removed, and note text is blanked. When a node's
-  values have no names, the workflow is left out and the node says so; the
-  rest of the record still goes. `--disable-metadata` leaves it out too.
+  adds in the frontend; any named like a key or password is blanked, keys and
+  tokens in any text are removed (ZeroGen's own rules plus 393 provider rules
+  from Betterleaks), and note text is blanked. When a node's values have no
+  names, the workflow is left out and the node says so; the rest of the
+  record still goes. `--disable-metadata` leaves it out too.
 - **Workflows need ComfyUI 0.33.2 or later.** Older frontends save settings
   without names, so on them the image is saved without its workflow and the
   node says to update ComfyUI. Everything else works from 0.18.1.

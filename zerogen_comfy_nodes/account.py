@@ -28,6 +28,7 @@ from . import apps
 from .backend import Backend
 from .clients import ClientFactory, NotSignedIn, SignedOut
 from .credentials import CredentialStore
+from .redaction import redact_text
 
 log = logging.getLogger("zerogen_comfy_nodes")
 
@@ -46,12 +47,12 @@ class AccountError(Exception):
 
 
 def describe(error: BaseException) -> tuple[str, str]:
-    """A refusal's code and message, safe to show: the SDK's errors never carry a credential."""
+    """A refusal's code and message, safe to show and log, with any credential removed."""
     if isinstance(error, (ZeroGenError, LoginError)):
-        return error.code, error.message
+        return error.code, redact_text(error.message)
     if isinstance(error, zerogen.ZeroGenConnectionError):
-        return "connection_error", str(error)
-    return "error", f"{type(error).__name__}: {error}"
+        return "connection_error", redact_text(str(error))
+    return "error", redact_text(f"{type(error).__name__}: {error}")
 
 
 class _MemoryStore:

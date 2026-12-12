@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 from pathlib import Path
@@ -12,7 +11,7 @@ from typing import Any, TypeVar
 import numpy as np
 import pytest
 
-from tests.support import LIVE_KEY, TEST_KEY
+from tests.support import LIVE_KEY, OPENAI_KEY, TEST_KEY
 from zerogen_comfy_nodes.clients import ClientFactory
 from zerogen_comfy_nodes.credentials import CredentialStore
 from zerogen_comfy_nodes.engine import NodeSession, Progress, Watcher
@@ -28,11 +27,11 @@ from zerogen_comfy_nodes.library_node import (
 from zerogen_comfy_nodes.outputs import AssetRef
 from zerogen_comfy_nodes.provenance import (
     OUTDATED,
-    REMOVED,
     Declaration,
     declaration,
     scrub,
 )
+from zerogen_comfy_nodes.redaction import REMOVED
 from zerogen_comfy_nodes.settings import DEFAULTS, Settings
 from zerogen_comfy_nodes.stub import VIDEO, StubApi
 from zerogen_comfy_nodes.uploads import saved_media
@@ -146,7 +145,7 @@ GRAPH: dict[str, Any] = {
     },
     "3": {
         "class_type": "CLIPTextEncode",
-        "inputs": {"text": "a harbour, sk-abcdefghijkl", "clip": ["1", 1]},
+        "inputs": {"text": f"a harbour, {OPENAI_KEY}", "clip": ["1", 1]},
     },
     "4": {"class_type": "ZeroGenLoadAsset", "inputs": {"asset_id": " asset_plate "}},
     "5": {"class_type": "VAEEncode", "inputs": {"pixels": ["4", 0], "vae": ["1", 2]}},
@@ -230,7 +229,7 @@ def test_each_setting_is_named_from_the_frontend_s_names() -> None:
             denoise=1.0,
         ),
         node(2, "LoadImage", image="plate.png", upload="image"),
-        node(3, "LLMNode", prompt="a harbour, sk-abcdefghijkl", api_key="my-secret"),
+        node(3, "LLMNode", prompt=f"a harbour, {OPENAI_KEY}", api_key="my-secret"),
         node(4, "SaveVideo", filename_prefix="video/out", format="mp4", **{"format.crf": 18}),
         node(5, "Note", text="call me on 555 0100"),
         {"id": 6, "type": "PreviewAny", "widgets_values": [None, None, False]},  # no text to name
@@ -377,9 +376,11 @@ def test_the_workflow_goes_only_when_small_and_allowed() -> None:
 def test_scrub_leaves_ordinary_values() -> None:
     value = {"seed": 4, "ckpt_name": "base.safetensors", "text": ["sky", None, 1.5]}
     assert scrub(value) == value
-    assert json.dumps(scrub({"password": "hunter2", "nested": {"AUTH": "x"}})) == (
-        '{"password": "", "nested": {"AUTH": ""}}'
-    )
+    nested = {"x_auth_token": "x", "max_tokens": "512", "text": [f"fog {OPENAI_KEY}"]}
+    assert scrub({"password": "hunter2", "nested": nested}) == {
+        "password": "",
+        "nested": {"x_auth_token": "", "max_tokens": "512", "text": [f"fog {REMOVED}"]},
+    }
 
 
 # ---------------------------------------------------------------------- Save to Library

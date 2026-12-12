@@ -29,6 +29,7 @@ if not os.environ.get("COMFYUI_DIR"):
 playwright = pytest.importorskip("playwright.sync_api")
 
 from tests.comfyui.server import Comfy, run_comfyui  # noqa: E402
+from tests.support import OPENAI_KEY  # noqa: E402
 
 MODEL = "stub/still-1/generate"
 RUN_SECONDS = 60
@@ -513,13 +514,15 @@ def test_save_to_library_keeps_the_workflow_named_from_the_front_end(
     page: Any, comfy: Comfy
 ) -> None:
     """The workflow ComfyUI's own front end sends, named from the names it saves (front end 1.49
-    and later): kept, with a credential-named setting blanked. Older front ends save no names,
-    so the record goes without the workflow and the node says to update."""
+    and later): kept, with a credential-named setting blanked and a key pasted into an ordinary
+    one removed. Older front ends save no names, so the record goes without the workflow and the
+    node says to update."""
     _clear(page)
     image = _add(page, "EmptyImage", (80, 160), width=64, height=48, batch_size=1, color=255)
     save = _add(page, "ZeroGenSaveToLibrary", (480, 160), filename_prefix="named-workflow")
     _connect(page, image, 0, save, "media")
-    _add(page, "ZeroGenTest_Keyed", (80, 560), prompt="fog at dawn", api_key="sk-pasted")
+    prompt = f"fog at dawn, {OPENAI_KEY}"
+    _add(page, "ZeroGenTest_Keyed", (80, 560), prompt=prompt, api_key="sk-pasted")
     _settle(page)
     before = set(_declared(comfy))
     _queue(page)
@@ -537,9 +540,11 @@ def test_save_to_library_keeps_the_workflow_named_from_the_front_end(
     empty, keyed = nodes["EmptyImage"], nodes["ZeroGenTest_Keyed"]
     assert empty["widgets_values_named"]["width"] == 64
     assert empty["widgets_values"][:2] == [64, 48]
-    assert keyed["widgets_values_named"] == {"prompt": "fog at dawn", "api_key": ""}
-    assert keyed["widgets_values"] == ["fog at dawn", ""]
+    removed = "fog at dawn, [removed by ZeroGen]"
+    assert keyed["widgets_values_named"] == {"prompt": removed, "api_key": ""}
+    assert keyed["widgets_values"] == [removed, ""]
     assert "sk-pasted" not in str(record["workflow"])
+    assert OPENAI_KEY not in str(record["workflow"])
 
 
 def test_the_page_threw_nothing(page: Any) -> None:

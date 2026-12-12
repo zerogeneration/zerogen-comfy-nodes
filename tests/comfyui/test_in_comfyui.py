@@ -17,7 +17,7 @@ from typing import Any
 
 import pytest
 
-from tests.support import TEST_KEY
+from tests.support import OPENAI_KEY, TEST_KEY
 
 pytestmark = pytest.mark.comfyui
 
@@ -571,7 +571,7 @@ def test_a_workflow_keeps_the_frontend_s_names(comfy: Comfy) -> None:
         sampler,
         node("EmptyLatentImage", width=512, height=512, batch_size=1),
         node("LoadImage", image="example.png", upload="image"),
-        node("ZeroGenTest_Keyed", prompt="fog, sk-abcdefghijklmn", api_key="secret"),
+        node("ZeroGenTest_Keyed", prompt=f"fog, {OPENAI_KEY}", api_key="secret"),
         node("Note", text="call me"),
     )
     assert report["left_out"] is None

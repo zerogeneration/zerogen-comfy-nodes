@@ -29,6 +29,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from .outputs import AssetRef
+from .redaction import is_secret_field_name, redact_text, redact_value
 from .version import __version__
 
 TOOL = "comfyui"
@@ -44,17 +45,6 @@ MAX_REF = 256
 
 LOAD_ASSET = "ZeroGenLoadAsset"
 MODEL_FILE = re.compile(r".+\.(safetensors|sft|ckpt|pt|pth|bin|gguf|onnx)", re.IGNORECASE)
-
-CREDENTIAL_NAME = re.compile(
-    r"api[_-]?key|token|secret|password|passwd|credential|(^|[_-])auth([_-]|$)", re.IGNORECASE
-)
-"""Input and key names whose values the workflow never carries."""
-KEY_SHAPED = re.compile(
-    r"(zg_(live|test)_|sk-|AIza|r8_|hf_|gh[pousr]_|xox[abpr]-|AKIA)[A-Za-z0-9_\-]{8,}"
-)
-"""Strings shaped like known keys: ZeroGen's, OpenAI's, Google's, Replicate's, Hugging Face's,
-GitHub's, Slack's and AWS's."""
-REMOVED = "[removed by ZeroGen]"
 
 
 @dataclass
@@ -169,19 +159,9 @@ def _prompt(graph: Mapping[str, Any], upstream: list[Mapping[str, Any]]) -> str 
     return None
 
 
-def scrub(value: Any) -> Any:
-    """`value` with credentials removed: the string values of credential-named keys, and strings
-    shaped like keys."""
-    if isinstance(value, str):
-        return KEY_SHAPED.sub(REMOVED, value)
-    if isinstance(value, list):
-        return [scrub(item) for item in value]
-    if not isinstance(value, dict):
-        return value
-    return {
-        key: "" if CREDENTIAL_NAME.search(str(key)) and isinstance(item, str) else scrub(item)
-        for key, item in value.items()
-    }
+scrub = redact_value
+"""`value` with credentials removed: the string values of credential-named fields, and every
+credential the redactor finds in a string (`redaction.py`)."""
 
 
 OUTDATED = "workflow not saved: update ComfyUI to 0.33.2 or later to save it with the image"
@@ -233,9 +213,8 @@ def named_workflow(workflow: Mapping[str, Any]) -> tuple[Any, str | None]:
         if settings is None:
             return None, _unnamed(kind)
         for index, (key, names) in enumerate(settings):
-            if any(CREDENTIAL_NAME.search(name) for name in (key, *names)):
-                for holder in (values, named):  # the positional copy and the named one
-                    _blank_at(holder, index if isinstance(holder, list) else key)
+            for holder in (values, named):  # the positional copy and the named one
+                _scrub_at(holder, index if isinstance(holder, list) else key, key, names)
     return scrub(copy), None
 
 
@@ -329,6 +308,20 @@ def _has_text(value: Any) -> bool:
     if isinstance(value, dict):
         value = list(value.values())
     return isinstance(value, list) and any(isinstance(v, str) and v for v in value)
+
+
+def _scrub_at(holder: Any, at: Any, key: str, names: list[str]) -> None:
+    """A setting's value with credentials removed under its own name and each name it stands
+    for, so both copies lose the same text; blank when any name is a credential's."""
+    if any(is_secret_field_name(name) for name in (key, *names)):
+        _blank_at(holder, at)
+        return
+    in_list = isinstance(holder, list) and isinstance(at, int) and 0 <= at < len(holder)
+    value = holder[at] if in_list or (isinstance(holder, dict) and at in holder) else None
+    if isinstance(value, str):
+        for name in dict.fromkeys((key, *names)):
+            value = redact_text(value, name)
+        holder[at] = value
 
 
 def _blank_at(holder: Any, at: Any) -> None:
