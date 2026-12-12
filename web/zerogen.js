@@ -874,7 +874,7 @@ function addStatusLine(nodeType, nodeData) {
       computeSize: (width) => [width, LINE_ROWS * LINE_ROW_PX + 6],
       draw(ctx, node, width, y) {
         const status = state.status !== null;
-        const text = status ? state.status : state.text;
+        const text = lineText(state);
         line.value = text;
         ctx.save();
         ctx.font = "12px Inter, system-ui, sans-serif";
@@ -887,8 +887,22 @@ function addStatusLine(nodeType, nodeData) {
       },
     });
     line.serialize = false;
+    // Room for the line now, so the node doesn't grow later, on its own or when a workflow loads.
+    const [width, height] = this.computeSize();
+    this.setSize([Math.max(this.size[0], width), Math.max(this.size[1], height)]);
     return result;
   };
+}
+
+function lineText(state) {
+  return state.status ?? state.text;
+}
+
+// The line's value is its whole text, kept current without a draw, for tests and scripts.
+function lineChanged(node) {
+  const line = node.widgets?.find((w) => w.name === "zerogen_status");
+  if (line && node.zerogenLine) line.value = lineText(node.zerogenLine);
+  node.setDirtyCanvas?.(true, true);
 }
 
 // `text` in at most `rows` rows of `width`, broken between words where it can be; when it doesn't
@@ -1015,7 +1029,7 @@ function refreshQuotes() {
     const values = quoteValues(node);
     const key = JSON.stringify([quoteEpoch, values]);
     if (key === state.key) continue;
-    if (state.key !== null) state.status = null;
+    if (state.key !== null && state.status !== null) { state.status = null; lineChanged(node); }
     state.key = key;
     clearTimeout(state.timer);
     if (values === null) { show(node, "Quote: priced when run, as a value is wired"); continue; }
@@ -1037,7 +1051,7 @@ async function askQuote(node, values, key) {
 
 function show(node, text) {
   node.zerogenQuote.text = text;
-  node.setDirtyCanvas?.(true, true);
+  lineChanged(node);
 }
 
 setInterval(refreshQuotes, 500);
@@ -1046,7 +1060,7 @@ function showStatus({ detail }) {
   const node = app.graph?.getNodeById?.(detail?.node);
   if (!node?.zerogenLine || typeof detail.text !== "string") return;
   node.zerogenLine.status = detail.text;
-  node.setDirtyCanvas?.(true, true);
+  lineChanged(node);
 }
 
 app.registerExtension({
