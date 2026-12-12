@@ -18,6 +18,7 @@ from .body import InvalidRequest, build, check_number, parse_settings
 from .engine import NodeSession, RunRefused
 from .models import check_model_id
 from .outputs import AssetRef, decode_frames, outputs_of, run_info
+from .settings import Capability
 
 AUTO = ("", "auto")
 """Values of a common setting that leave it to the model."""
@@ -80,7 +81,7 @@ def check_values(values: RunValues, *, model: bool = True) -> bool | str:
 
 async def run_image(session: NodeSession, values: RunValues) -> ImageResult:
     session.progress.update("preparing")
-    schema = await _request_schema(session, values.model_id)
+    schema = await _request_schema(session, values.model_id, "image")
     project = values.project.strip() or session.settings.project
     uploads = session.uploads(project)
     inputs: list[tuple[str, str]] = []
@@ -128,9 +129,12 @@ def _is_assets(value: Any) -> bool:
     return isinstance(value, Sequence) and all(isinstance(item, AssetRef) for item in value)
 
 
-async def _request_schema(session: NodeSession, model_id: str) -> dict[str, Any]:
+async def _request_schema(
+    session: NodeSession, model_id: str, capability: Capability
+) -> dict[str, Any]:
     """The model's request schema, which says whether it takes a seed. A model the
-    organization's catalog doesn't list is refused here, before anything is uploaded or run."""
+    organization's catalog doesn't list, or one that makes something other than `capability`,
+    is refused here, before anything is uploaded or run."""
     try:
         model = await session.watch(session.client.models.get(model_id.strip()))
     except ZeroGenError as error:
@@ -141,6 +145,12 @@ async def _request_schema(session: NodeSession, model_id: str) -> dict[str, Any]
                 "with the same operation (the last part of the ID) from the model picker.",
             ) from error
         raise
+    if model.capability != capability:
+        raise RunRefused(
+            "wrong_capability",
+            f"{model_id.strip()} makes {model.capability}, not {capability}. Use the ZeroGen "
+            f"node for {model.capability}, or pick a {capability} model.",
+        )
     return model.request_schema
 
 

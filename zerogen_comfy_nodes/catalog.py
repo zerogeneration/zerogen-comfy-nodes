@@ -24,7 +24,7 @@ class UserCache(Generic[T]):
     Refresh replaced."""
 
     def __init__(
-        self, load: Callable[[str, str], Awaitable[T]], seconds: float = CACHE_SECONDS
+        self, load: Callable[[str, str], Awaitable[T]] | None, seconds: float = CACHE_SECONDS
     ) -> None:
         self._load_value = load
         self.seconds = seconds
@@ -33,8 +33,16 @@ class UserCache(Generic[T]):
         self._generation: dict[str, int] = {}
         self._lock = threading.Lock()  # forget() also runs on the sign-in thread
 
-    async def get(self, user: str, key: str, *, fresh: bool = False) -> tuple[float, T]:
-        """When the value was read, and the value."""
+    async def get(
+        self,
+        user: str,
+        key: str,
+        *,
+        fresh: bool = False,
+        load: Callable[[], Awaitable[T]] | None = None,
+    ) -> tuple[float, T]:
+        """When the value was read, and the value: from `load` when given, else from the
+        cache's own loader."""
         entry = (user, key)
         with self._lock:
             cached = self._cache.get(entry)
@@ -42,17 +50,21 @@ class UserCache(Generic[T]):
                 return cached
             task = self._loading.get(entry)
             if task is None or fresh:
-                task = asyncio.ensure_future(self._load(user, key))
+                task = asyncio.ensure_future(self._load(user, key, load))
                 self._loading[entry] = task
                 task.add_done_callback(lambda done: self._done(entry, done))
         value = await asyncio.shield(task)
         with self._lock:
             return self._cache.get(entry) or (time.time(), value)
 
-    async def _load(self, user: str, key: str) -> T:
+    async def _load(self, user: str, key: str, load: Callable[[], Awaitable[T]] | None) -> T:
         with self._lock:
             generation = self._generation.get(user, 0)
-        value = await self._load_value(user, key)
+        if load is not None:
+            value = await load()
+        else:
+            assert self._load_value is not None, "a UserCache without a loader needs `load`"
+            value = await self._load_value(user, key)
         with self._lock:
             # Only the latest load for the key keeps its result: not one from before the
             # credential changed, nor one a Refresh replaced.

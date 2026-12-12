@@ -8,12 +8,12 @@ connected it says "from" (design section 6).
 
 from __future__ import annotations
 
-import time
 from typing import Any
 
 from zerogen import ZeroGenError
 
 from .body import InvalidRequest, build, parse_settings, request_key
+from .catalog import UserCache
 from .clients import ClientFactory
 from .money import usd
 from .run_node import RunValues, check_values, output_fields
@@ -50,11 +50,11 @@ def values_from_json(body: dict[str, Any]) -> RunValues:
 class QuoteBook:
     def __init__(self, factory: ClientFactory) -> None:
         self.factory = factory
-        self._cache: dict[tuple[str, str], tuple[float, dict[str, Any]]] = {}
+        # A quote read with a credential that has changed since isn't kept (`UserCache`).
+        self._cache: UserCache[dict[str, Any]] = UserCache(None, CACHE_SECONDS)
 
     def forget(self, user: str) -> None:
-        for key in [k for k in self._cache if k[0] == user]:
-            self._cache.pop(key, None)
+        self._cache.forget(user)
 
     async def quote(
         self,
@@ -76,20 +76,18 @@ class QuoteBook:
             output=output_fields(values),
             settings=parse_settings(values.settings),
         )
-        key = (user, request_key(body, 0))
-        cached = self._cache.get(key)
-        if cached is not None and time.time() - cached[0] < CACHE_SECONDS:
-            billing = cached[1]
-        else:
-            try:
-                async with self.factory.session(user) as client:
-                    quote = await client.runs.quote(body)
-            except ZeroGenError as error:
-                if connected and error.code == "validation_failed" and _about_inputs(error):
-                    return _unpriced()
-                raise
-            billing = {"mode": quote.billing.mode, "quoted": quote.billing.quoted_micro_usd}
-            self._cache[key] = (time.time(), billing)
+
+        async def load() -> dict[str, Any]:
+            async with self.factory.session(user) as client:
+                quote = await client.runs.quote(body)
+            return {"mode": quote.billing.mode, "quoted": quote.billing.quoted_micro_usd}
+
+        try:
+            _, billing = await self._cache.get(user, request_key(body, 0), load=load)
+        except ZeroGenError as error:
+            if connected and error.code == "validation_failed" and _about_inputs(error):
+                return _unpriced()
+            raise
         cap = settings.cap_micro_usd(capability)
         return line(billing["mode"], billing["quoted"], cap, connected=connected)
 

@@ -117,6 +117,7 @@ class Account:
         self._summaries: dict[str, tuple[float, dict[str, Any]]] = {}
         self._lock = threading.Lock()
         self.on_change: list[Callable[[str], None]] = []
+        self._generations: dict[str, int] = {}
         """Called with the user whenever their credential or organization changes."""
 
     # ------------------------------------------------------------------ what the dialog shows
@@ -172,8 +173,16 @@ class Account:
 
     def changed(self, user: str) -> None:
         self._summaries.pop(user, None)
+        with self._lock:
+            self._generations[user] = self._generations.get(user, 0) + 1
         for listener in self.on_change:
             listener(user)
+
+    def generation(self, user: str) -> int:
+        """How many times the user's credential or organization has changed since ComfyUI
+        started: what a run node's cache fingerprint holds in place of the credential."""
+        with self._lock:
+            return self._generations.get(user, 0)
 
     # ------------------------------------------------------------------ Sign in with ZeroGen
     def start_sign_in(self, user: str, *, test: bool) -> dict[str, Any]:

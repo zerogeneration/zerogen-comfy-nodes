@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
 
+import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
@@ -18,7 +20,8 @@ from zerogen_comfy_nodes.library import LibraryPickers
 from zerogen_comfy_nodes.models import ModelCatalog
 from zerogen_comfy_nodes.quotes import QuoteBook
 from zerogen_comfy_nodes.routes import RouteContext, add_routes
-from zerogen_comfy_nodes.settings import SettingsStore
+from zerogen_comfy_nodes.run_node import RunValues
+from zerogen_comfy_nodes.settings import DEFAULTS, SettingsStore
 from zerogen_comfy_nodes.stub import StubApi
 
 Scenario = Callable[[TestClient], Awaitable[None]]
@@ -229,3 +232,36 @@ def test_the_project_and_folder_pickers(account: Account, stub: StubApi) -> None
         assert missing.status == 502 and (await body(missing))["error"]["code"] == "not_found"
 
     serve(account, scenario)
+
+
+def test_a_quote_read_with_a_credential_since_replaced_isn_t_kept(
+    account: Account, stub: StubApi, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    quotes = QuoteBook(account.factory)
+    session = account.factory.session
+    values = RunValues("stub/still-1/generate", "a lighthouse")
+
+    async def scenario() -> None:
+        await account.store_key("default", TEST_KEY)
+        gate = asyncio.Event()
+
+        @contextlib.asynccontextmanager
+        async def slow(user: str | None, **options: Any) -> AsyncIterator[Any]:
+            async with session(user, **options) as client:
+                yield client
+            await gate.wait()  # the quote was read with the test key; it lands after the switch
+
+        monkeypatch.setattr(account.factory, "session", slow)
+        old = asyncio.ensure_future(
+            quotes.quote("default", "image", values, DEFAULTS, connected=False)
+        )
+        await asyncio.sleep(0.05)
+        monkeypatch.setattr(account.factory, "session", session)
+        await account.store_key("default", LIVE_KEY)
+        quotes.forget("default")  # as Account.on_change does
+        gate.set()
+        assert (await old)["text"] == "Test: no charge"
+        fresh = await quotes.quote("default", "image", values, DEFAULTS, connected=False)
+        assert fresh["text"] == "Quote $0.04"
+
+    asyncio.run(scenario())

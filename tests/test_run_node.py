@@ -165,6 +165,16 @@ def test_an_unlisted_model_is_refused_before_anything_is_uploaded(
 
 
 @pytest.mark.usefixtures("live")
+def test_a_model_for_something_else_is_refused_before_anything_runs(
+    factory: ClientFactory, tmp_path: Path, stub: StubApi
+) -> None:
+    with pytest.raises(RunRefused) as refused:
+        execute(factory, tmp_path, RunValues("stub/motion-1/text-to-video", "a"))
+    assert refused.value.code == "wrong_capability" and "makes video" in refused.value.message
+    assert stub.runs == {}
+
+
+@pytest.mark.usefixtures("live")
 def test_the_destination_is_the_node_s_then_the_settings(
     factory: ClientFactory, tmp_path: Path, stub: StubApi
 ) -> None:

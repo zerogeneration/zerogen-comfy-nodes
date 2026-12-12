@@ -111,6 +111,10 @@ class ZeroGenImage(io.ComfyNode):
         )
 
     @classmethod
+    def fingerprint_inputs(cls, **inputs: Any) -> str:
+        return host.fingerprint()
+
+    @classmethod
     def validate_inputs(
         cls,
         model_id: str | None = None,

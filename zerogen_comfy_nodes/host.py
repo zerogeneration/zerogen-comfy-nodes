@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import json
 import logging
 import os
 from collections.abc import AsyncIterator
@@ -188,6 +189,16 @@ async def node_session(node_id: str) -> AsyncIterator[NodeSession]:
         progress(node_id) as line,
     ):
         yield NodeSession(user, client, settings, journal(user), watcher(prompt_id), line)
+
+
+def fingerprint() -> str:
+    """Whom a run node would run as, for ComfyUI's cache: the queuing user, which credential and
+    organization (by `Account.generation`), and their settings. A cached result then never
+    stands in for another user's or account's run; the journal decides reuse within one."""
+    prompt_id = running_prompt_id()
+    user = prompt_user(prompt_id) if prompt_id is not None else "default"
+    settings = pack().settings.load(user)
+    return json.dumps([user, pack().account.generation(user), settings.to_json()])
 
 
 def running_prompt_id() -> str | None:

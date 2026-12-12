@@ -104,6 +104,8 @@ class Progress:
         self.detail = ""
         self.money = ""
         self.run_id: str | None = None
+        self.create: _Create | None = None
+        """The create in flight, if any: whether it may have started a run."""
         self.ended = False
         self._ticker: asyncio.Task[None] | None = None
 
@@ -127,8 +129,11 @@ class Progress:
             return
         if self.run_id is not None:
             self.end(f"ZeroGen: stopped; {self.run_id} had already ended.")
-        elif self.status == "starting":
-            self.end("ZeroGen: stopped while starting the run; queuing it again picks it up.")
+        elif self.create is not None and self.create.sent:
+            self.end(
+                "ZeroGen: stopped while starting the run, which may have started and be "
+                "charged; queuing it again picks it up."
+            )
         else:
             self.end("ZeroGen: stopped before a run started; nothing charged.")
 
@@ -250,7 +255,7 @@ async def run(
             else:
                 ended = True
                 return RunResult(resumed, reused=False)
-        create = _Create(
+        create = progress.create = _Create(
             body={**request.body, "maxCostMicroUsd": request.cap_micro_usd},
             idempotency_key=journal.begin(key, request.body["model"]),
         )

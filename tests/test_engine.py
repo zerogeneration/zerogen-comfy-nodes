@@ -389,17 +389,23 @@ def test_a_run_in_flight_that_s_out_of_reach_is_created_afresh(
 
 
 def test_a_cancel_says_how_far_the_run_got_once() -> None:
-    def stopped_at(status: str, run_id: str | None = None) -> list[str]:
+    def stopped_at(status: str, run_id: str | None = None, sent: bool | None = None) -> list[str]:
         lines: list[str] = []
         progress = Progress(lines.append)
         progress.update(status)
         progress.run_id = run_id
+        if sent is not None:
+            progress.create = engine._Create(body={}, idempotency_key="k", sent=sent)
         progress.stopped()
         progress.stopped()
         return lines
 
     assert stopped_at("preparing") == ["ZeroGen: stopped before a run started; nothing charged."]
-    assert "queuing it again picks it up" in stopped_at("starting")[0]
+    # A create sent, its answer lost, waiting to retry: the run may have started.
+    uncertain = stopped_at("reconnecting", sent=True)[0]
+    assert "may have started and be charged" in uncertain and "picks it up" in uncertain
+    # Refused with a 429 while waiting for a slot: nothing started.
+    assert "nothing charged" in stopped_at("waiting for a run slot", sent=False)[0]
     assert stopped_at("downloading", "r1") == ["ZeroGen: stopped; r1 had already ended."]
 
 

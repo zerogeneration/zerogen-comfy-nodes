@@ -156,6 +156,7 @@ async function openAccount() {
   render(await call("/zerogen/account?fresh=1").catch((e) => ({ signed_in: false, error: { message: e.message } })));
 
   function render(account) {
+    accountChanged(); // the dialog draws after every account action, and on opening
     const warnings = (account.warnings || []).map((w) => h("div", { class: "zg-card zg-warn", role: "alert" }, w));
     if (account.signed_in) signedIn(account); else signedOut(account);
     dialog.body.prepend(...warnings);
@@ -284,6 +285,7 @@ async function openSettings() {
         folder: value("folder") || null,
         inputs_folder: value("inputs_folder") || null,
       });
+      accountChanged();
       message.className = "zg-muted";
       message.textContent = "Saved.";
     } catch (e) {
@@ -410,6 +412,14 @@ const PROJECT_PICKER = "zerogen_project_picker"; // library.PROJECT_PICKER
 const FOLDER_PICKER = "zerogen_folder_picker"; // library.FOLDER_PICKER: names the node's project input
 const MAX_ROWS = 200; // rows drawn at once; searching narrows a long list
 const PROJECTS_MS = 60000; // how long the names on nodes go before asking again (the server caches)
+
+// What the front end keeps from the account: quotes by node values, project names. An account,
+// organization or settings change can change both, so it asks again.
+let quoteEpoch = 0;
+function accountChanged() {
+  quoteEpoch += 1;
+  projectList = null;
+}
 
 let projectList = null;
 let projectsAt = 0;
@@ -654,7 +664,7 @@ function refreshQuotes() {
   for (const node of quoted) {
     const state = node.zerogenQuote;
     const values = quoteValues(node);
-    const key = JSON.stringify(values);
+    const key = JSON.stringify([quoteEpoch, values]);
     if (key === state.key) continue;
     if (state.key !== null) state.status = null;
     state.key = key;

@@ -360,6 +360,28 @@ def test_an_image_run_and_an_edit_of_it(comfy: Comfy) -> None:
     assert "stub/still-1/edit needs inputs" in str(refused["status"]["messages"])
 
 
+def _cached(done: dict[str, Any]) -> list[str]:
+    """The nodes ComfyUI took from its cache rather than running."""
+    for name, data in done["status"]["messages"]:
+        if name == "execution_cached":
+            return data["nodes"]
+    return []
+
+
+def test_a_cached_result_never_stands_in_for_another_user_or_credential(comfy: Comfy) -> None:
+    jo, kai = _new_user(comfy, "jo"), _new_user(comfy, "kai")
+    for user in (jo, kai):
+        with comfy.http(user) as http:
+            http.post("/zerogen/key", json={"api_key": TEST_KEY}).raise_for_status()
+    graph = {"1": _image("stub/still-1/generate", f"a lantern {uuid.uuid4().hex[:6]}")}
+    assert "1" not in _cached(_run(comfy, jo, graph))
+    assert "1" in _cached(_run(comfy, jo, graph))  # the same user and credential: cached
+    assert "1" not in _cached(_run(comfy, kai, graph))  # another user runs as themselves
+    with comfy.http(jo) as http:
+        http.post("/zerogen/key", json={"api_key": TEST_KEY}).raise_for_status()
+    assert "1" not in _cached(_run(comfy, jo, graph))  # a credential saved since
+
+
 def test_a_malformed_image_request_is_refused_before_queuing(comfy: Comfy) -> None:
     with comfy.http() as http:
         bad = http.post(
