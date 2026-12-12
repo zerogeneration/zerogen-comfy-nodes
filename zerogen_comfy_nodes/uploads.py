@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import io
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -121,10 +122,13 @@ class Uploads:
 
     async def images(self, images: Any) -> list[str]:
         """Each frame of an `IMAGE` batch, uploaded in order; one asset ID per frame."""
-        frames = await asyncio.to_thread(png_frames, images)
-        return [await self.media(frame) for frame in frames]
+        return [await self.media(frame) for frame in await self._encode(png_frames, images)]
 
     async def masks(self, masks: Any) -> list[str]:
         """Each mask of a `MASK` batch, uploaded in order; one asset ID per mask."""
-        frames = await asyncio.to_thread(png_masks, masks)
-        return [await self.media(frame) for frame in frames]
+        return [await self.media(frame) for frame in await self._encode(png_masks, masks)]
+
+    async def _encode(self, encode: Callable[[Any], list[Media]], value: Any) -> list[Media]:
+        """Encodes off the event loop, watched, so Cancel needn't wait for a long batch."""
+        self._progress.update("encoding inputs")
+        return await self._watch(asyncio.to_thread(encode, value))

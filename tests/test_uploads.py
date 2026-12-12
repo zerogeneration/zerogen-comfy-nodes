@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from typing import Any
 
 import numpy as np
 import pytest
 
 from tests.support import TEST_KEY
+from zerogen_comfy_nodes import uploads as uploads_module
 from zerogen_comfy_nodes.clients import ClientFactory
 from zerogen_comfy_nodes.credentials import CredentialStore
 from zerogen_comfy_nodes.destinations import Destinations
@@ -129,3 +131,42 @@ def test_a_test_credential_uploads_into_its_sandbox_unfiled(
     (asset,) = upload(factory, frames(1), project_id="proj_default")
     assert stub.assets[asset].project_id == "proj_sandbox"
     assert stub.folders == {} and ("POST", "/v1/folders") not in stub.calls
+    # With no inputs folder too: the sandbox doesn't depend on filing.
+    (asset,) = upload(factory, frames(1, shade=0.2), project_id="proj_default", inputs_folder=None)
+    assert stub.assets[asset].project_id == "proj_sandbox"
+
+
+def test_cancel_doesn_t_wait_for_a_long_batch_to_encode(
+    factory: ClientFactory, credentials: CredentialStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    credentials.store_api_key("default", LIVE_KEY)
+
+    def slow(images: Any) -> list[Any]:
+        time.sleep(2)
+        return []
+
+    monkeypatch.setattr(uploads_module, "png_frames", slow)
+
+    class Stopped(BaseException):
+        pass
+
+    def stop() -> None:
+        raise Stopped
+
+    async def main() -> None:
+        async with factory.session("default") as client:
+            watch = Watcher(lambda: True, stop, (Stopped,), check_seconds=0.01)
+            uploads = Uploads(
+                client,
+                watch,
+                Progress(lambda line: None),
+                Destinations(client, watch),
+                project_id=None,
+                inputs_folder=None,
+            )
+            began = time.monotonic()
+            with pytest.raises(Stopped):
+                await uploads.images(frames(1))
+            assert time.monotonic() - began < 1.5
+
+    asyncio.run(main())
