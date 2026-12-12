@@ -1,4 +1,4 @@
-"""What the project and folder pickers list: the user's projects, and a project's folders by path.
+"""What the pickers list: the user's projects, a project's folders by path, and Library assets.
 
 As with the model picker (`models`), a run node's `project` and `folder` are STRING inputs, so a
 wired value still works and a saved workflow keeps what it saved. The pack's front end fills them
@@ -13,6 +13,10 @@ from `/zerogen/projects` and `/zerogen/folders`:
 Projects are cached per user for ten minutes, as the catalog is, since the front end also reads
 them to show a project's name on the node. Folders are read each time the picker opens, so a
 folder a run just made is there.
+
+Load Asset's `asset_id` is a STRING too, filled by the asset picker, which searches the Library a
+page at a time (`/zerogen/assets`) and reads one asset to name it on the node (`/zerogen/asset`).
+Neither is cached: the Library changes as the team works. Names and labels are untrusted text.
 """
 
 from __future__ import annotations
@@ -27,8 +31,15 @@ PROJECT_PICKER = "zerogen_project_picker"
 FOLDER_PICKER = "zerogen_folder_picker"
 """The key in a folder input's options that gives it the folder picker; its value names the
 node's project input."""
+FOLDER_LOOKUP = "zerogen_folder_lookup"
+"""Beside `FOLDER_PICKER`, for a node that looks its folder up and never makes it."""
+ASSET_PICKER = "zerogen_asset_picker"
+"""The key in an asset ID input's options that gives it the asset picker."""
 PAGE_SIZE = 100
 """The API's largest page of projects or folders."""
+ASSET_PAGE = 50
+"""The API's largest page of assets."""
+ASSET_TYPES = ("image", "video", "audio")
 
 
 def _describe(project: Any) -> dict[str, Any]:
@@ -38,6 +49,18 @@ def _describe(project: Any) -> dict[str, Any]:
         "slug": project.slug,
         "default": project.default,
         "sandbox": project.api_sandbox,
+    }
+
+
+def describe_asset(asset: Any) -> dict[str, Any]:
+    return {
+        "id": asset.id,
+        "name": asset.name,
+        "type": asset.type,
+        "project_id": asset.project_id,
+        "favorite": asset.favorite,
+        "labels": [label.name for label in asset.labels],
+        "created_at": asset.created_at.isoformat(),
     }
 
 
@@ -99,6 +122,36 @@ class LibraryPickers:
             listed = client.folders.list(project["id"], limit=PAGE_SIZE)
             folders, unnamed = folder_paths([folder async for folder in listed])
         return {"project": project, "sandbox": False, "folders": folders, "unnamed": unnamed}
+
+    async def assets(
+        self,
+        user: str,
+        *,
+        project_id: str | None = None,
+        q: str | None = None,
+        asset_type: str | None = None,
+        favorite: bool = False,
+        cursor: str | None = None,
+    ) -> dict[str, Any]:
+        """A page of loadable assets, newest first: in every project the user can read unless
+        `project_id` names one, and only favorites with `favorite`."""
+        async with self.factory.session(user) as client:
+            page = await client.assets.search(
+                project_id=project_id,
+                q=q,
+                type=asset_type,  # type: ignore[arg-type]
+                favorite=True if favorite else None,
+                limit=ASSET_PAGE,
+                cursor=cursor,
+            )
+        return {
+            "assets": [describe_asset(a) for a in page.data if a.type in ASSET_TYPES],
+            "next_cursor": page.next_cursor,
+        }
+
+    async def asset(self, user: str, asset_id: str) -> dict[str, Any]:
+        async with self.factory.session(user) as client:
+            return describe_asset(await client.assets.get(asset_id))
 
     def forget(self, user: str) -> None:
         self._projects.forget(user)

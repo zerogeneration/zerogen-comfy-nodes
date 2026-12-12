@@ -3,13 +3,16 @@
 One `Destinations` per node execution reads what it needs once: whether the credential is a test
 one (the API sandbox, which has no folders), the organization's default project when a node names
 none, and each folder path, created with `folders.ensure_path` as needed. Run outputs, run inputs
-and (later) saves all resolve their destination here.
+and (later) saves all resolve their destination here. Find Assets looks a path up with
+`existing_folder`, which never creates one.
 """
 
 from __future__ import annotations
 
 import asyncio
 from typing import TYPE_CHECKING
+
+from .library import PAGE_SIZE, folder_paths
 
 if TYPE_CHECKING:
     from zerogen import AsyncZeroGen
@@ -65,3 +68,24 @@ class Destinations:
                 folder = await self._watch(self._client.folders.ensure_path(project, path))
                 self._folders[key] = folder.id
             return self._folders[key]
+
+    async def existing_folder(self, project_id: str | None, path: str) -> str:
+        """The folder at `path` in the project, without making it. Raises `LookupError` when
+        it isn't there, and for a test credential, whose sandbox has no folders."""
+        if await self.sandboxed():
+            raise LookupError("Your test sandbox has no folders, so there's no folder to search.")
+        project = await self.project(project_id)
+        assert project is not None
+        path = "/".join(name.strip() for name in path.split("/"))
+        async with self._lock:
+            key = (project, path)
+            if key not in self._folders:
+                listed = await self._watch(self._list_folders(project))
+                for folder in folder_paths(listed)[0]:
+                    self._folders.setdefault((project, folder["path"]), folder["id"])
+            if key not in self._folders:
+                raise LookupError(f"There's no folder {path} in project {project}.")
+            return self._folders[key]
+
+    async def _list_folders(self, project_id: str) -> list:
+        return [f async for f in self._client.folders.list(project_id, limit=PAGE_SIZE)]

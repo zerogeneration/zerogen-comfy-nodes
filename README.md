@@ -69,6 +69,32 @@ settings).
 - **Outputs.** `images`, the ZeroGen `assets`, and `run_info`: the run, how it
   ended, what it cost, and any failed output's error.
 
+## ZeroGen Load Asset
+
+Loads an asset from your organization's Library. **Pick asset…** searches the
+Library by name, type, project and favorites; or wire one asset from another
+ZeroGen node into `asset`.
+
+- **Outputs.** An image comes out as `image` and `mask` (one minus its
+  alpha), a video as `video`, audio as `audio`; the outputs for other types
+  are empty. `asset` passes the asset on by ID, and `name` and `prompt` are
+  its name and the prompt that made it, as untrusted text.
+- **Access.** Each time it runs, the node asks ZeroGen whether you can still
+  read the asset, so a deleted asset or a revoked key stops loading. The file
+  downloads once per ComfyUI session, since an asset's bytes never change.
+
+## ZeroGen Find Assets
+
+Finds assets with the Library's filters: project, folder path, labels (any of
+them), favorites, type, words in the name, and newest or oldest first.
+`count` sets how many; `index` picks one of them, such as 2 for the second.
+With `as_list` on, the next node runs once per asset; off, it gets them all
+at once, as a run node's references.
+
+Find Assets searches on every queue. What's downstream runs again only when
+the assets found change; with a wired filter, it runs every queue. A folder
+or label that isn't there is an error: Find Assets never makes one.
+
 ## Settings
 
 Open **ZeroGen: Settings**, or **Settings…** in the account dialog. Each

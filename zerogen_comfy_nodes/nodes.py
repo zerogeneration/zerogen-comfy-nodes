@@ -1,9 +1,10 @@
-"""The pack's nodes, as ComfyUI sees them. The work happens in `run_node`; this module turns
-ComfyUI's values into `RunValues` and the results into ComfyUI's types.
+"""The pack's nodes, as ComfyUI sees them. The work happens in `run_node` and `library_node`; this
+module turns ComfyUI's values into theirs and the results into ComfyUI's types.
 """
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Sequence
 from typing import Any
 
@@ -11,9 +12,21 @@ import torch
 from comfy_api.latest import InputImpl, io, ui
 
 from . import host
-from .library import FOLDER_PICKER, PROJECT_PICKER
+from .library import ASSET_PICKER, FOLDER_LOOKUP, FOLDER_PICKER, PROJECT_PICKER
+from .library_node import (
+    FAVORITES,
+    MAX_FOUND,
+    SORTS,
+    TYPES,
+    FindValues,
+    asset_to_load,
+    check_asset_id,
+    check_find,
+    find_assets,
+    load_asset,
+)
 from .models import PICKER
-from .outputs import AssetRef
+from .outputs import AssetRef, decode_audio, decode_image
 from .run_node import (
     IMAGE_ROLES,
     MAX_COUNT,
@@ -325,4 +338,206 @@ class ZeroGenVideo(io.ComfyNode):
         )
 
 
-NODES = [ZeroGenImage, ZeroGenVideo]
+class ZeroGenLoadAsset(io.ComfyNode):
+    @classmethod
+    def define_schema(cls) -> io.Schema:
+        return io.Schema(
+            node_id="ZeroGenLoadAsset",
+            display_name="ZeroGen Load Asset",
+            category="ZeroGen",
+            description=(
+                "Loads an image, video or audio asset from your ZeroGen Library, with its name and "
+                "the prompt that made it."
+            ),
+            inputs=[
+                io.String.Input(
+                    "asset_id",
+                    default="",
+                    tooltip="A ZeroGen asset ID; Pick asset… searches your Library.",
+                    extra_dict={ASSET_PICKER: True},
+                ),
+                Asset.Input(
+                    "asset",
+                    optional=True,
+                    tooltip="One asset from another ZeroGen node, in place of asset_id.",
+                ),
+            ],
+            outputs=[
+                io.Image.Output("image", tooltip="Set when the asset is an image."),
+                io.Mask.Output("mask", tooltip="One minus the image's alpha."),
+                io.Video.Output("video", tooltip="Set when the asset is a video."),
+                io.Audio.Output("audio", tooltip="Set when the asset is audio."),
+                Asset.Output("asset"),
+                io.String.Output("name", tooltip="The asset's name in the Library; untrusted."),
+                io.String.Output("prompt", tooltip="The prompt that made it, if any; untrusted."),
+            ],
+            hidden=[io.Hidden.unique_id],
+        )
+
+    @classmethod
+    def validate_inputs(cls, asset_id: str | None = None) -> bool | str:
+        return True if asset_id is None else check_asset_id(asset_id)
+
+    @classmethod
+    async def execute(cls, asset_id: str, asset: Any = None) -> io.NodeOutput:
+        wanted = asset_to_load(asset_id, asset)
+        folder = host.temp_folder()
+        async with host.node_session(cls.hidden.unique_id) as session:
+            try:
+                loaded = await load_asset(session, wanted, folder)
+                kind = loaded.ref.kind
+                if kind == "image":
+                    frames, masks = await asyncio.to_thread(decode_image, loaded.path)
+                elif kind == "audio":
+                    samples, rate = await asyncio.to_thread(decode_audio, loaded.path)
+            except BaseException as error:
+                session.report(error)
+                raise
+            session.progress.end(f"ZeroGen: loaded {loaded.ref.id}")
+        found = (loaded.ref,)
+        if kind == "image":
+            image = torch.from_numpy(frames)
+            return io.NodeOutput(
+                image,
+                torch.from_numpy(masks),
+                None,
+                None,
+                found,
+                loaded.name,
+                loaded.prompt,
+                ui=ui.PreviewImage(image, cls=cls),
+            )
+        if kind == "video":
+            preview = ui.SavedResult(loaded.path.name, host.TEMP_SUBFOLDER, io.FolderType.temp)
+            video = InputImpl.VideoFromFile(str(loaded.path))
+            return io.NodeOutput(
+                None,
+                None,
+                video,
+                None,
+                found,
+                loaded.name,
+                loaded.prompt,
+                ui=ui.PreviewVideo([preview]),
+            )
+        audio = {"waveform": torch.from_numpy(samples)[None], "sample_rate": rate}
+        return io.NodeOutput(
+            None,
+            None,
+            None,
+            audio,
+            found,
+            loaded.name,
+            loaded.prompt,
+            ui=ui.PreviewAudio(audio, cls=cls),
+        )
+
+
+FIND_INPUTS = ("project", "folder", "labels", "favorite", "type", "name", "sort", "count", "index")
+
+
+class ZeroGenFindAssets(io.ComfyNode):
+    @classmethod
+    def define_schema(cls) -> io.Schema:
+        return io.Schema(
+            node_id="ZeroGenFindAssets",
+            display_name="ZeroGen Find Assets",
+            category="ZeroGen",
+            description=(
+                "Finds assets in your ZeroGen Library, such as the newest favorite in a folder. "
+                "Searches on every queue; what's downstream runs again only when the result "
+                "changes."
+            ),
+            inputs=[
+                io.String.Input(
+                    "project",
+                    default="",
+                    tooltip=(
+                        "A project ID; Pick project… lists yours. Blank uses your ZeroGen "
+                        "setting, else your organization's default project."
+                    ),
+                    extra_dict={PROJECT_PICKER: True},
+                ),
+                io.String.Input(
+                    "folder",
+                    default="",
+                    tooltip=(
+                        "Only assets directly in this folder, such as SH010/plates; Pick folder… "
+                        "lists them. Blank searches the whole project."
+                    ),
+                    extra_dict={FOLDER_PICKER: "project", FOLDER_LOOKUP: True},
+                ),
+                io.String.Input(
+                    "labels",
+                    default="",
+                    tooltip="Label names, separated by commas; assets with any of them match.",
+                ),
+                io.Combo.Input("favorite", options=list(FAVORITES), default="any"),
+                io.Combo.Input("type", options=list(TYPES), default="any"),
+                io.String.Input(
+                    "name",
+                    default="",
+                    tooltip="Words in the asset's name; blank matches any name.",
+                ),
+                io.Combo.Input("sort", options=list(SORTS), default="newest"),
+                io.Int.Input(
+                    "count", default=1, min=1, max=MAX_FOUND, tooltip="How many assets to find."
+                ),
+                io.Int.Input(
+                    "index",
+                    default=0,
+                    min=0,
+                    max=MAX_FOUND,
+                    tooltip="0 returns them all; N returns only the Nth, such as 2 for the second.",
+                ),
+                io.Boolean.Input(
+                    "as_list",
+                    default=False,
+                    tooltip=(
+                        "On: one asset at a time, so the next node runs once for each. Off: all "
+                        "of them in one value."
+                    ),
+                ),
+            ],
+            outputs=[Asset.Output("assets", is_output_list=True)],
+            hidden=[io.Hidden.unique_id],
+        )
+
+    @classmethod
+    def validate_inputs(cls, name: str | None = None) -> bool | str:
+        # ComfyUI checks the rest. A wired name isn't known yet; it's checked when the node runs.
+        return True if name is None else check_find(FindValues(name=name))
+
+    @classmethod
+    async def fingerprint_inputs(cls, **inputs: Any) -> Any:
+        """The IDs found, so what's downstream runs again only when they change. A wired filter
+        is known only when the node runs, so it then runs every queue."""
+        if any(inputs.get(name) is None for name in FIND_INPUTS):
+            return float("nan")
+        values = FindValues(**{name: inputs[name] for name in FIND_INPUTS})
+        if check_find(values) is not True:
+            return float("nan")
+        try:
+            async with host.node_session(None) as session:
+                found = await find_assets(session, values)
+        except Exception:  # the node runs, and says what's wrong
+            return float("nan")
+        return [ref.id for ref in found]
+
+    @classmethod
+    async def execute(cls, **inputs: Any) -> io.NodeOutput:
+        values = FindValues(**{name: inputs[name] for name in FIND_INPUTS})
+        check = check_find(values)
+        if check is not True:
+            raise ValueError(check)
+        async with host.node_session(cls.hidden.unique_id) as session:
+            try:
+                found = await find_assets(session, values)
+            except BaseException as error:
+                session.report(error)
+                raise
+            session.progress.end(f"ZeroGen: found {len(found)}")
+        return io.NodeOutput([(ref,) for ref in found] if inputs["as_list"] else [found])
+
+
+NODES = [ZeroGenImage, ZeroGenVideo, ZeroGenLoadAsset, ZeroGenFindAssets]

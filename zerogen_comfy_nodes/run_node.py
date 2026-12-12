@@ -126,7 +126,7 @@ async def run_video(session: NodeSession, values: RunValues, folder: Path) -> Vi
     files = []
     for index, ref in enumerate(assets, 1):
         session.progress.update("downloading", f"{index} of {len(assets)}")
-        files.append(await _download_file(session, ref, folder))
+        files.append(await download_file(session, ref, folder))
     return VideoResult(tuple(files), assets, run_info(result.run, reused=result.reused))
 
 
@@ -182,13 +182,13 @@ def _is_assets(value: Any) -> bool:
     return isinstance(value, Sequence) and all(isinstance(item, AssetRef) for item in value)
 
 
-_SAFE_ID = re.compile(r"[A-Za-z0-9_-]{1,100}")
+SAFE_ID = re.compile(r"[A-Za-z0-9_-]{1,100}")
 
 
-async def _download_file(session: NodeSession, ref: AssetRef, folder: Path) -> Path:
+async def download_file(session: NodeSession, ref: AssetRef, folder: Path) -> Path:
     """The asset's file in `folder`, named by its ID, downloaded unless an earlier queue already
     did: an asset's bytes never change. A download stopped partway leaves nothing behind."""
-    if not _SAFE_ID.fullmatch(ref.id):
+    if not SAFE_ID.fullmatch(ref.id):
         raise ValueError(f"ZeroGen returned an asset ID that can't name a file: {ref.id!r}")
     path = folder / f"{ref.id}{mimetypes.guess_extension(ref.mime_type) or ''}"
     if path.exists():

@@ -473,3 +473,83 @@ def test_a_video_run_decodes_and_a_local_video_feeds_one(comfy: Comfy) -> None:
     assert "1" not in _cached(_run(comfy, jade, text))
     assert "1" in _cached(_run(comfy, jade, text))
     assert "1" not in _cached(_run(comfy, lee, text))
+
+
+def test_the_library_read_nodes_are_defined(comfy: Comfy) -> None:
+    with comfy.http() as http:
+        info = http.get("/object_info").json()
+    load, find = info["ZeroGenLoadAsset"], info["ZeroGenFindAssets"]
+    assert load["output"] == [
+        "IMAGE",
+        "MASK",
+        "VIDEO",
+        "AUDIO",
+        "ZEROGEN_ASSET",
+        "STRING",
+        "STRING",
+    ]
+    assert load["input"]["required"]["asset_id"][1]["zerogen_asset_picker"]
+    assert load["input"]["optional"]["asset"][0] == "ZEROGEN_ASSET"
+    assert find["output"] == ["ZEROGEN_ASSET"] and find["output_is_list"] == [True]
+    folder = find["input"]["required"]["folder"][1]
+    assert folder["zerogen_folder_picker"] == "project" and folder["zerogen_folder_lookup"]
+    assert find["input"]["required"]["favorite"][0] == ["any", "favorites", "not favorites"]
+
+
+def _find(**inputs: Any) -> dict[str, Any]:
+    values = {
+        "project": "",
+        "folder": "",
+        "labels": "",
+        "favorite": "any",
+        "type": "any",
+        "name": "",
+        "sort": "newest",
+        "count": 1,
+        "index": 0,
+        "as_list": False,
+    }
+    return {"class_type": "ZeroGenFindAssets", "inputs": {**values, **inputs}}
+
+
+def _cached(done: dict[str, Any]) -> set[str]:
+    return {
+        node
+        for event, data in done["status"]["messages"]
+        if event == "execution_cached"
+        for node in data["nodes"]
+    }
+
+
+def test_found_assets_load_and_rerun_only_when_the_library_changes(comfy: Comfy) -> None:
+    kai = _new_user(comfy, "kai")
+    with comfy.http(kai) as http:
+        http.post("/zerogen/key", json={"api_key": TEST_KEY}).raise_for_status()
+    made = {
+        "1": _image("stub/still-1/generate", "a harbour", take=1),
+        "2": _video("stub/motion-1/text-to-video", "waves", take=1),
+    }
+    assert _run(comfy, kai, made)["status"]["status_str"] == "success"
+    graph = {
+        "1": _find(type="image"),
+        "2": {"class_type": "ZeroGenLoadAsset", "inputs": {"asset_id": "", "asset": ["1", 0]}},
+        "3": {"class_type": "PreviewImage", "inputs": {"images": ["2", 0]}},
+        "4": _find(type="video"),
+        "5": {"class_type": "ZeroGenLoadAsset", "inputs": {"asset_id": "", "asset": ["4", 0]}},
+        "6": {"class_type": "GetVideoComponents", "inputs": {"video": ["5", 2]}},
+        "7": {"class_type": "PreviewImage", "inputs": {"images": ["6", 0]}},
+    }
+    done = _run(comfy, kai, graph)
+    assert done["status"]["status_str"] == "success", done["status"]
+    assert len(done["outputs"]["3"]["images"]) == 1
+    assert len(done["outputs"]["7"]["images"]) == 8  # the stub's one second at 8 frames a second
+    again = _run(comfy, kai, graph)
+    assert {"1", "2", "3", "4", "5", "6", "7"} <= _cached(again)
+    another = made["1"] | {"inputs": made["1"]["inputs"] | {"take": 2}}
+    assert _run(comfy, kai, {"1": another})["status"]["status_str"] == "success"
+    changed = _run(comfy, kai, graph)
+    assert changed["status"]["status_str"] == "success", changed["status"]
+    assert {"1", "2", "3"}.isdisjoint(_cached(changed)) and {"4", "5"} <= _cached(changed)
+    nothing = _run(comfy, kai, {"1": _find(name="nothing like it"), "2": graph["2"]})
+    assert nothing["status"]["status_str"] == "error"
+    assert "No ZeroGen asset matches" in str(nothing["status"]["messages"])

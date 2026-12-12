@@ -1,4 +1,4 @@
-// ZeroGen Nodes: the account and settings dialogs and the model picker. They call only the pack's
+// ZeroGen Nodes: the account and settings dialogs and the pickers. They call only the pack's
 // routes, through api.fetchApi, which sends the comfy-user header; no key or token ever reaches
 // the browser.
 import { app } from "../../scripts/app.js";
@@ -547,13 +547,85 @@ function nodeProject(node, projectName) {
   return String(node.widgets?.find((w) => w.name === projectName)?.value ?? "").trim();
 }
 
+function pickerList(label) {
+  return h("div", { class: "zg-list", role: "listbox", "aria-label": label }, h("div", { class: "zg-muted" }, "Reading your Library…"));
+}
+
+function pickerFailed(list, e) {
+  list.replaceChildren(h("div", { class: "zg-card zg-error" }, e.message));
+  if (e.code === "not_signed_in") list.append(h("div", {}, h("button", { class: "zg-btn", onclick: () => openAccount() }, "Open the ZeroGen account")));
+}
+
+// The asset picker fills Load Asset's STRING asset_id (library.py), searching the Library a page at a
+// time. Names and labels are untrusted, so they're only ever text.
+const ASSET_PICKER = "zerogen_asset_picker"; // library.ASSET_PICKER
+const SEARCH_DELAY_MS = 300;
+
+async function openAssetPicker(node, widget) {
+  open?.close();
+  const dialog = (open = modal("Pick a ZeroGen asset", { wide: true }));
+  const search = h("input", { class: "zg-input", placeholder: "Search names", "aria-label": "Search assets", spellcheck: "false" });
+  const type = h("select", { class: "zg-input", style: "flex:none;width:110px", "aria-label": "Type" },
+    h("option", { value: "" }, "Any type"), h("option", { value: "image" }, "Images"), h("option", { value: "video" }, "Videos"), h("option", { value: "audio" }, "Audio"));
+  const project = h("select", { class: "zg-input", style: "flex:none;width:180px", "aria-label": "Project" }, h("option", { value: "" }, "All projects"));
+  const favorite = h("input", { type: "checkbox" });
+  const list = pickerList("Assets");
+  const note = h("div", { class: "zg-muted" });
+  const more = h("button", { class: "zg-btn", hidden: true }, "More");
+  dialog.body.replaceChildren(h("div", { class: "zg-row" }, search, type, project, h("label", { class: "zg-row", style: "gap:6px" }, favorite, "Favorites")), list, h("div", { class: "zg-row" }, note, more));
+  search.focus();
+  const names = {};
+  loadProjects().then((projects) => {
+    for (const p of projects) { names[p.id] = p.name; project.append(h("option", { value: p.id }, p.name)); }
+  }, () => {});
+  const current = String(widget.value ?? "").trim();
+  const choose = (a) => { assetNames.set(a.id, a.name); setValue(node, widget, a.id); dialog.close(); };
+  const row = (a) => h("button", { class: `zg-item${a.id === current ? " sel" : ""}`, role: "option", "aria-selected": a.id === current ? "true" : "false", onclick: () => choose(a) },
+    h("b", {}, a.name),
+    h("span", { class: "zg-tag" }, `${a.favorite ? "★ " : ""}${a.type}`),
+    h("code", {}, a.id),
+    h("span", { class: "zg-muted" }, [names[a.project_id], ...a.labels].filter(Boolean).join(" · ")));
+  let rows = [], cursor = null, asked = 0, timer = null;
+  dialog.onClose.push(() => { open = null; clearTimeout(timer); asked += 1; });
+  const load = async (after) => {
+    const ask = ++asked;
+    const q = search.value.trim();
+    const params = new URLSearchParams({ project: project.value, type: type.value });
+    if (q.length >= 2) params.set("q", q);
+    if (favorite.checked) params.set("favorite", "1");
+    if (after) params.set("cursor", after);
+    if (!after) list.replaceChildren(h("div", { class: "zg-muted" }, "Searching your Library…"));
+    let page;
+    try { page = await call(`/zerogen/assets?${params}`); } catch (e) { if (ask === asked) pickerFailed(list, e); return; }
+    if (ask !== asked) return;
+    rows = after ? rows.concat(page.assets) : page.assets;
+    cursor = page.next_cursor;
+    list.replaceChildren(...rows.map(row));
+    if (!rows.length) list.replaceChildren(h("div", { class: "zg-muted" }, q.length === 1 ? "Type two letters or more." : "No asset matches."));
+    more.hidden = !cursor;
+    note.textContent = `${rows.length}${cursor ? "+" : ""} assets, newest first.`;
+  };
+  search.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(() => load(null), SEARCH_DELAY_MS); });
+  search.addEventListener("keydown", (e) => { if (e.key === "Enter" && rows.length) choose(rows[0]); });
+  for (const control of [type, project, favorite]) control.addEventListener("change", () => load(null));
+  more.onclick = () => load(cursor);
+  load(null);
+}
+
+const assetNames = new Map(); // asset ID: its name, or a promise of it (null when it can't be read)
+function assetName(id) {
+  if (!assetNames.has(id)) assetNames.set(id, call(`/zerogen/asset?id=${encodeURIComponent(id)}`).then((a) => a.name, () => null));
+  return assetNames.get(id);
+}
+
 const labelled = new Set();
 
 function addLibraryPickers(nodeType, nodeData) {
   const inputs = { ...nodeData.input?.required, ...nodeData.input?.optional };
   const projects = Object.entries(inputs).filter(([, spec]) => spec?.[1]?.[PROJECT_PICKER]).map(([name]) => name);
   const folders = Object.entries(inputs).filter(([, spec]) => spec?.[1]?.[FOLDER_PICKER]).map(([name, spec]) => [name, spec[1][FOLDER_PICKER]]);
-  if (!projects.length && !folders.length) return;
+  const assets = Object.entries(inputs).filter(([, spec]) => spec?.[1]?.[ASSET_PICKER]).map(([name]) => name);
+  if (!projects.length && !folders.length && !assets.length) return;
   const created = nodeType.prototype.onNodeCreated;
   const removed = nodeType.prototype.onRemoved;
   nodeType.prototype.onNodeCreated = function () {
@@ -570,6 +642,11 @@ function addLibraryPickers(nodeType, nodeData) {
       if (!widget) continue;
       const button = addButtonAfter(this, widget, "Pick folder…", (v, c, n, p, event) => openFolderPicker(nodeProject(this, projectName), menuPoint(this, button, event), (row) => setValue(this, widget, row.value)));
     }
+    this.zerogenAssets = [];
+    for (const name of assets) {
+      const widget = this.widgets?.find((w) => w.name === name);
+      if (widget) this.zerogenAssets.push({ widget, button: addButtonAfter(this, widget, "Pick asset…", () => openAssetPicker(this, widget)) });
+    }
     labelled.add(this);
     return result;
   };
@@ -579,8 +656,24 @@ function addLibraryPickers(nodeType, nodeData) {
   };
 }
 
-// The project button names the node's project, so nobody reads IDs.
-async function refreshLabels() {
+// The project and asset buttons name the node's project and asset, so nobody reads IDs.
+function refreshLabels() {
+  refreshProjectLabels();
+  refreshAssetLabels();
+}
+
+async function refreshAssetLabels() {
+  for (const node of labelled) {
+    for (const { widget, button } of node.zerogenAssets ?? []) {
+      const id = String(widget.value ?? "").trim();
+      const name = id ? await assetName(id) : null;
+      const label = name ? `Asset: ${name} (pick…)` : "Pick asset…";
+      if (button.label !== label) { button.label = label; node.setDirtyCanvas?.(true, true); }
+    }
+  }
+}
+
+async function refreshProjectLabels() {
   const pairs = [...labelled].flatMap((node) => (node.zerogenProjects ?? []).map((pair) => [node, pair]));
   if (!pairs.length) return;
   let projects = null;

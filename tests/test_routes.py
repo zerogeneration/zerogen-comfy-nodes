@@ -305,3 +305,38 @@ def test_a_quote_read_with_a_credential_since_replaced_isn_t_kept(
         assert fresh["text"] == "Quote $0.04"
 
     asyncio.run(scenario())
+
+
+def test_the_asset_picker(account: Account, stub: StubApi) -> None:
+    async def scenario(client: TestClient) -> None:
+        await client.post("/zerogen/key", json={"api_key": LIVE_KEY})
+        for number in range(60):
+            stub.add_asset(f"plate_{number:04d}.png", favorite=number == 7)
+        clip = stub.add_asset("hero clip.mp4", "video/mp4", labels=("lab_approved",))
+        stub.add_asset("chair.glb", "model/gltf-binary", data=b"glTF")  # not loadable
+        first = await body(await client.get("/zerogen/assets"))
+        assert len(first["assets"]) == 49 and first["next_cursor"] == "50"
+        assert first["assets"][0] == {
+            "id": clip,
+            "name": "hero clip.mp4",
+            "type": "video",
+            "project_id": "proj_default",
+            "favorite": False,
+            "labels": ["approved"],
+            "created_at": "2026-12-01T00:00:00+00:00",
+        }
+        rest = await body(await client.get("/zerogen/assets?cursor=50"))
+        assert len(rest["assets"]) == 12 and rest["next_cursor"] is None
+        found = await body(await client.get("/zerogen/assets?q=plate%200007&type=image"))
+        assert [a["name"] for a in found["assets"]] == ["plate_0007.png"]
+        found = await body(await client.get("/zerogen/assets?favorite=1&q=p"))  # q too short
+        assert [a["name"] for a in found["assets"]] == ["plate_0007.png"]
+        other = await body(await client.get("/zerogen/assets?project=proj_other"))
+        assert other == {"assets": [], "next_cursor": None}
+        refused = await client.get("/zerogen/assets?type=model3d")
+        assert refused.status == 400
+        named = await body(await client.get(f"/zerogen/asset?id={clip}"))
+        assert named["name"] == "hero clip.mp4"
+        assert (await client.get("/zerogen/asset?id=../x")).status == 400
+
+    serve(account, scenario)

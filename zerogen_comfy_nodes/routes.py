@@ -20,9 +20,10 @@ from .account import Account, AccountError, describe
 from .body import InvalidRequest
 from .clients import NotSignedIn
 from .credentials import UnknownUser
-from .library import LibraryPickers
+from .library import ASSET_TYPES, LibraryPickers
 from .models import CAPABILITIES, ModelCatalog
 from .quotes import QuoteBook, inputs_from_json, values_from_json
+from .run_node import SAFE_ID
 from .settings import CAPABILITIES as RUN_CAPABILITIES
 from .settings import DEFAULTS, InvalidSettings, SettingsStore
 
@@ -157,6 +158,34 @@ def add_routes(routes: web.RouteTableDef, context: RouteContext) -> None:
         except LookupError as missing:
             return error(404, "not_found", str(missing))
         return web.json_response(folders)
+
+    @routes.get("/zerogen/assets")
+    @_refusals
+    async def get_assets(request: web.Request) -> web.Response:
+        """A page of the Library for the asset picker: `project` (blank for every project), `q`
+        (two characters or more), `type`, `favorite=1` and `cursor`."""
+        query = request.rel_url.query
+        asset_type = query.get("type") or None
+        if asset_type is not None and asset_type not in ASSET_TYPES:
+            return error(400, "invalid_type", f"type is one of {', '.join(ASSET_TYPES)}.")
+        q = query.get("q", "").strip()
+        page = await context.library.assets(
+            request_user(request),
+            project_id=query.get("project", "").strip() or None,
+            q=q if len(q) >= 2 else None,
+            asset_type=asset_type,
+            favorite=query.get("favorite") == "1",
+            cursor=query.get("cursor") or None,
+        )
+        return web.json_response(page)
+
+    @routes.get("/zerogen/asset")
+    @_refusals
+    async def get_asset(request: web.Request) -> web.Response:
+        asset_id = request.rel_url.query.get("id", "").strip()
+        if not SAFE_ID.fullmatch(asset_id):
+            return error(400, "invalid_asset", "Send id, an asset ID.")
+        return web.json_response(await context.library.asset(request_user(request), asset_id))
 
     @routes.post("/zerogen/quote")
     @_refusals

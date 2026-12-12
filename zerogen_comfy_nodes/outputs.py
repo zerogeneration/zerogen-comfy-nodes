@@ -1,4 +1,5 @@
-"""What a run node returns: its outputs as Library assets, as local media, and as a line of info.
+"""What a ZeroGen node returns: Library assets, local media decoded from their files, and a line of
+info about a run.
 
 `ZEROGEN_ASSET` values are tuples of `AssetRef`, so one socket carries every output of a run and
 a node that takes assets gets them all at once, in order.
@@ -8,6 +9,7 @@ from __future__ import annotations
 
 import io
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from .money import usd
@@ -102,3 +104,62 @@ def decode_frames(blobs: list[bytes]) -> Any:
     if not frames:
         raise ValueError("No images to decode.")
     return np.stack(frames)
+
+
+def decode_image(path: Path) -> tuple[Any, Any]:
+    """An image file as ComfyUI's Load Image reads it: an `IMAGE` batch with one frame per frame
+    of the file (skipping frames of another size), EXIF orientation applied, and a `MASK` batch
+    of one minus alpha, zeros where the file has no alpha."""
+    import numpy as np
+    from PIL import Image, ImageOps, ImageSequence
+
+    frames, masks = [], []
+    with Image.open(path) as opened:
+        for page in ImageSequence.Iterator(opened):
+            frame = ImageOps.exif_transpose(page)
+            if frame.mode == "I":  # 16-bit greyscale, as Load Image scales it
+                frame = frame.point(lambda value: value * (1 / 255))
+            rgb = frame.convert("RGB")
+            if frames and frames[0].shape[:2] != (rgb.height, rgb.width):
+                continue
+            frames.append(np.asarray(rgb, dtype=np.float32) / 255.0)
+            if "A" in frame.getbands() or "transparency" in frame.info:
+                alpha = frame.convert("RGBA").getchannel("A")
+                masks.append(1.0 - np.asarray(alpha, dtype=np.float32) / 255.0)
+            else:
+                masks.append(np.zeros((rgb.height, rgb.width), dtype=np.float32))
+    if not frames:
+        raise ValueError(f"{path.name} has no image to decode.")
+    return np.stack(frames), np.stack(masks)
+
+
+def decode_audio(path: Path) -> tuple[Any, int]:
+    """An audio file's first audio stream, as ComfyUI's Load Audio reads it with PyAV: float32
+    samples shaped [C, T] from -1 to 1, and the sample rate."""
+    import av  # ComfyUI's
+    import numpy as np
+
+    chunks = []
+    with av.open(str(path)) as container:
+        if not container.streams.audio:
+            raise ValueError(f"{path.name} has no audio.")
+        stream = container.streams.audio[0]
+        rate, channels = stream.codec_context.sample_rate, stream.channels
+        for frame in container.decode(stream):
+            samples = frame.to_ndarray()
+            if samples.shape[0] != channels:  # interleaved
+                samples = samples.reshape(-1, channels).T
+            chunks.append(_float_samples(samples))
+    if not chunks:
+        raise ValueError(f"{path.name} has no audio to decode.")
+    return np.concatenate(chunks, axis=1), rate
+
+
+def _float_samples(samples: Any) -> Any:
+    import numpy as np
+
+    if np.issubdtype(samples.dtype, np.floating):
+        return samples.astype(np.float32)
+    if samples.dtype == np.uint8:
+        return (samples.astype(np.float32) - 128.0) / 128.0
+    return samples.astype(np.float32) / float(-np.iinfo(samples.dtype).min)

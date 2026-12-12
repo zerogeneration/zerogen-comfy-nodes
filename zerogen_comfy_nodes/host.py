@@ -191,17 +191,16 @@ def journal(user: str) -> Journal:
 
 
 @contextlib.asynccontextmanager
-async def node_session(node_id: str) -> AsyncIterator[NodeSession]:
-    """Everything a run node needs while it executes, for the user who queued the prompt."""
+async def node_session(node_id: str | None) -> AsyncIterator[NodeSession]:
+    """Everything a ZeroGen node needs while it executes, for the user who queued the prompt.
+    With no `node_id`, as for a fingerprint, the node shows no progress."""
     prompt_id = running_prompt_id()
     if prompt_id is None:
         raise RuntimeError("ZeroGen nodes run only inside a ComfyUI prompt.")
     user = prompt_user(prompt_id)
     settings = pack().settings.load(user)
-    async with (
-        pack().prompt_clients.lease(prompt_id, user) as client,
-        progress(node_id) as line,
-    ):
+    line = progress(node_id) if node_id is not None else Progress(lambda text: None)
+    async with pack().prompt_clients.lease(prompt_id, user) as client, line:
         yield NodeSession(user, client, settings, journal(user), watcher(prompt_id), line)
 
 
