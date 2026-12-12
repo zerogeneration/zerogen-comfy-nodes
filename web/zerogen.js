@@ -390,15 +390,43 @@ function addModelPickers(nodeType, nodeData) {
     const result = created?.apply(this, arguments);
     for (const [name, capability] of pickers) {
       const widget = this.widgets?.find((w) => w.name === name);
-      if (!widget) continue;
-      // Neither in the workflow (serialize) nor in the API prompt (options.serialize).
-      const button = this.addWidget("button", "Pick model…", null, () => openModelPicker(this, widget, capability), { serialize: false });
-      button.serialize = false;
-      this.widgets.splice(this.widgets.indexOf(button), 1);
-      this.widgets.splice(this.widgets.indexOf(widget) + 1, 0, button);
+      if (widget) addButtonAfter(this, widget, "Pick model…", () => openModelPicker(this, widget, capability));
     }
     return result;
   };
+}
+
+// A picker's button, under the widget it fills. It's in neither the workflow (serialize) nor the
+// API prompt (options.serialize).
+function addButtonAfter(node, widget, label, onClick) {
+  const button = node.addWidget("button", label, null, onClick, { serialize: false });
+  button.serialize = false;
+  node.widgets.splice(node.widgets.indexOf(button), 1);
+  node.widgets.splice(node.widgets.indexOf(widget) + 1, 0, button);
+  return button;
+}
+
+// ComfyUI 0.18.1's front end (1.41) saves each widget's value at the widget's index, leaving a
+// hole for each button, but loads the values in order over the widgets it saves, so every value
+// after a button would land one widget early. The pack's nodes save their values in order, as
+// newer front ends do, and drop the holes from a workflow saved with them.
+function keepWidgetValuesInOrder(nodeType) {
+  const serialize = nodeType.prototype.onSerialize;
+  const configure = nodeType.prototype.configure;
+  nodeType.prototype.onSerialize = function (data) {
+    serialize?.apply(this, arguments);
+    data.widgets_values = valuesInOrder(this, data.widgets_values);
+  };
+  nodeType.prototype.configure = function (data, ...rest) {
+    const values = valuesInOrder(this, data?.widgets_values);
+    return configure.call(this, values === data?.widgets_values ? data : { ...data, widgets_values: values }, ...rest);
+  };
+}
+
+function valuesInOrder(node, values) {
+  const widgets = node.widgets ?? [];
+  if (!Array.isArray(values) || values.length <= widgets.filter((w) => w.serialize !== false).length) return values;
+  return values.filter((_, i) => widgets[i]?.serialize !== false);
 }
 
 app.registerExtension({
@@ -417,6 +445,7 @@ app.registerExtension({
     document.head.append(h("style", { id: "zerogen-css" }, CSS));
   },
   async beforeRegisterNodeDef(nodeType, nodeData) {
+    if (nodeData.category?.startsWith("ZeroGen")) keepWidgetValuesInOrder(nodeType);
     addModelPickers(nodeType, nodeData);
   },
 });
