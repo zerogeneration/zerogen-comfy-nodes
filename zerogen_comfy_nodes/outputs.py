@@ -1,8 +1,9 @@
-"""What a ZeroGen node returns: Library assets, local media decoded from their files, and a line of
-info about a run.
+"""What a ZeroGen node returns: Library assets, runs, local media decoded from their files, and a
+line of info about a run.
 
 `ZEROGEN_ASSET` values are tuples of `AssetRef`, so one socket carries every output of a run and
-a node that takes assets gets them all at once, in order.
+a node that takes assets gets them all at once, in order. A `ZEROGEN_RUN` value is a `RunHandle`,
+which ZeroGen Collect fetches.
 """
 
 from __future__ import annotations
@@ -30,6 +31,15 @@ class AssetRef:
     def kind(self) -> str:
         """image, video or audio."""
         return self.mime_type.split("/", 1)[0]
+
+
+@dataclass(frozen=True)
+class RunHandle:
+    """A run a run node started, as a `ZEROGEN_RUN` value: its ID and what it makes."""
+
+    id: str
+    capability: str
+    """image or video: which of ZeroGen Collect's outputs it fills."""
 
 
 class RunFailed(Exception):

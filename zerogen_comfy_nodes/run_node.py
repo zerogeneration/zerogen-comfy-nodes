@@ -3,6 +3,9 @@ run it, and fetch what it made. `nodes.py` holds the ComfyUI side.
 
 The order follows design section 5: upload local inputs (dedupe makes repeats cheap), build the
 body, then let the engine check the journal and run it, then fetch the outputs.
+
+A run node in submit mode stops once the run has started and hands on a `RunHandle`; ZeroGen
+Collect fetches the outputs on a later queue (revision item 3).
 """
 
 from __future__ import annotations
@@ -20,9 +23,9 @@ from typing import Any
 from zerogen import ZeroGenError
 
 from .body import InvalidRequest, build, check_number, parse_settings
-from .engine import NodeSession, RunRefused
+from .engine import NodeSession, RunRefused, has_ended
 from .models import check_model_id
-from .outputs import AssetRef, decode_frames, outputs_of, run_info
+from .outputs import AssetRef, RunHandle, decode_frames, outputs_of, run_info
 from .settings import Capability
 from .uploads import Uploads
 
@@ -34,6 +37,8 @@ VIDEO_ROLES = {"start_frame": "start-frame", "end_frame": "end-frame", "referenc
 """Each node's input sockets, and the API role each one sends its inputs as."""
 MAX_COUNT = 16
 MAX_DURATION_SECONDS = 120
+MODES = ("wait", "submit")
+"""A run node's modes: wait until the run ends, or submit it and go on."""
 
 
 @dataclass(frozen=True)
@@ -61,6 +66,7 @@ class ImageResult:
     """An `IMAGE` batch as a numpy array; the node makes it a tensor."""
     assets: tuple[AssetRef, ...]
     info: str
+    run: RunHandle
 
 
 @dataclass(frozen=True)
@@ -69,6 +75,26 @@ class VideoResult:
     """Each output's file, in order; the node reads them as `VIDEO`s, which decode lazily."""
     assets: tuple[AssetRef, ...]
     info: str
+    run: RunHandle
+
+
+@dataclass(frozen=True)
+class Submitted:
+    run: RunHandle
+    info: str
+
+
+@dataclass(frozen=True)
+class Collected:
+    run: RunHandle
+    info: str
+    ended: bool
+    """False while the run is still going: nothing else is set."""
+    frames: Any = None
+    """An image run's `IMAGE` batch."""
+    files: tuple[Path, ...] = ()
+    """A video run's files."""
+    assets: tuple[AssetRef, ...] = ()
 
 
 def output_fields(values: RunValues) -> dict[str, Any]:
@@ -114,7 +140,8 @@ async def run_image(session: NodeSession, values: RunValues) -> ImageResult:
         download = await session.watch(session.client.assets.download(ref.id))
         blobs.append(download.content)
     frames = await asyncio.to_thread(decode_frames, blobs)
-    return ImageResult(frames, assets, run_info(result.run, reused=result.reused))
+    info = run_info(result.run, reused=result.reused)
+    return ImageResult(frames, assets, info, RunHandle(result.run.id, "image"))
 
 
 async def run_video(session: NodeSession, values: RunValues, folder: Path) -> VideoResult:
@@ -127,7 +154,53 @@ async def run_video(session: NodeSession, values: RunValues, folder: Path) -> Vi
     for index, ref in enumerate(assets, 1):
         session.progress.update("downloading", f"{index} of {len(assets)}")
         files.append(await download_file(session, ref, folder))
-    return VideoResult(tuple(files), assets, run_info(result.run, reused=result.reused))
+    info = run_info(result.run, reused=result.reused)
+    return VideoResult(tuple(files), assets, info, RunHandle(result.run.id, "video"))
+
+
+async def submit_run(session: NodeSession, values: RunValues, capability: Capability) -> Submitted:
+    """Starts the run, or picks up the journal's run for the same request and take, and returns
+    without waiting for it to end."""
+    roles = IMAGE_ROLES if capability == "image" else VIDEO_ROLES
+    body = await _body(session, values, capability, roles)
+    result = await session.run(capability, body, take=values.take, wait=False)
+    info = run_info(result.run, reused=result.reused)
+    return Submitted(RunHandle(result.run.id, capability), info)
+
+
+async def collect(session: NodeSession, handle: RunHandle, folder: Path) -> Collected:
+    """The run's outputs once it has ended, downloaded into `folder` unless an earlier collect
+    did. One read of the run, which also checks this account can read it; a run still going
+    returns at once, unended."""
+    session.progress.update("reading", handle.id)
+    try:
+        run = await session.watch(session.client.runs.get(handle.id))
+    except ZeroGenError as error:
+        if error.status in (403, 404):
+            raise RunRefused(
+                "run_unavailable",
+                f"This account can't read {handle.id}: it's another organization's, or gone. "
+                "Collect it with the account that started it.",
+            ) from error
+        raise
+    session.progress.from_run(run)
+    session.journal.status(run.id, run.status)
+    info = run_info(run, reused=False)
+    if not has_ended(run):
+        return Collected(handle, info, ended=False)
+    assets = outputs_of(run)
+    files = []
+    for index, ref in enumerate(assets, 1):
+        session.progress.update("downloading", f"{index} of {len(assets)}")
+        files.append(await download_file(session, ref, folder))
+    if handle.capability == "video":
+        return Collected(handle, info, ended=True, files=tuple(files), assets=assets)
+    frames = await asyncio.to_thread(_decode_files, files)
+    return Collected(handle, info, ended=True, frames=frames, assets=assets)
+
+
+def _decode_files(files: list[Path]) -> Any:
+    return decode_frames([path.read_bytes() for path in files])
 
 
 async def _body(

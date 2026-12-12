@@ -312,7 +312,7 @@ def test_the_image_node_is_defined_with_its_sockets(comfy: Comfy) -> None:
     with comfy.http() as http:
         node = http.get("/object_info/ZeroGenImage").json()["ZeroGenImage"]
     assert node["category"] == "ZeroGen" and node["output_node"] is True
-    assert node["output"] == ["IMAGE", "ZEROGEN_ASSET", "STRING"]
+    assert node["output"] == ["IMAGE", "ZEROGEN_ASSET", "STRING", "ZEROGEN_RUN"]
     optional = node["input"]["optional"]
     assert optional["source"][0] == "IMAGE,ZEROGEN_ASSET"
     assert optional["mask"][0] == "MASK,ZEROGEN_ASSET"
@@ -320,6 +320,7 @@ def test_the_image_node_is_defined_with_its_sockets(comfy: Comfy) -> None:
     assert required["model_id"][1]["zerogen_model_picker"] == "image"
     assert required["take"][1]["control_after_generate"] == "increment"
     assert "max_cost_usd" not in required  # the cap is the image setting
+    assert required["mode"][0] == ["wait", "submit"] and required["mode"][1]["default"] == "wait"
     assert required["project"][0] == "STRING" and required["project"][1]["zerogen_project_picker"]
     assert required["folder"][1]["zerogen_folder_picker"] == "project"
     assert "auth_token_comfy_org" not in str(node["input"])  # never given Comfy credentials
@@ -336,6 +337,7 @@ def _image(model: str, prompt: str, **extra: Any) -> dict[str, Any]:
         "settings": "",
         "project": "",
         "folder": "",
+        "mode": "wait",
     }
     return {"class_type": "ZeroGenImage", "inputs": {**inputs, **extra}}
 
@@ -396,8 +398,8 @@ def test_the_video_node_is_defined_with_its_sockets(comfy: Comfy) -> None:
     with comfy.http() as http:
         node = http.get("/object_info/ZeroGenVideo").json()["ZeroGenVideo"]
     assert node["category"] == "ZeroGen" and node["output_node"] is True
-    assert node["output"] == ["VIDEO", "ZEROGEN_ASSET", "STRING"]
-    assert node["output_is_list"] == [True, False, False]
+    assert node["output"] == ["VIDEO", "ZEROGEN_ASSET", "STRING", "ZEROGEN_RUN"]
+    assert node["output_is_list"] == [True, False, False, False]
     optional = node["input"]["optional"]
     assert optional["start_frame"][0] == "IMAGE,ZEROGEN_ASSET"
     assert optional["end_frame"][0] == "IMAGE,ZEROGEN_ASSET"
@@ -406,6 +408,7 @@ def test_the_video_node_is_defined_with_its_sockets(comfy: Comfy) -> None:
     assert required["model_id"][1]["zerogen_model_picker"] == "video"
     assert required["take"][1]["control_after_generate"] == "increment"
     assert "max_cost_usd" not in required  # the cap is the video setting
+    assert required["mode"][0] == ["wait", "submit"]
     assert required["project"][1]["zerogen_project_picker"]
     assert required["folder"][1]["zerogen_folder_picker"] == "project"
     assert "auth_token_comfy_org" not in str(node["input"])
@@ -435,6 +438,7 @@ def _video(model: str, prompt: str, **extra: Any) -> dict[str, Any]:
         "settings": "",
         "project": "",
         "folder": "",
+        "mode": "wait",
     }
     return {"class_type": "ZeroGenVideo", "inputs": {**inputs, **extra}}
 
@@ -655,3 +659,87 @@ def test_a_workflow_is_named_from_this_comfyui_s_definitions(comfy: Comfy) -> No
     assert values[3] == ["fog, [removed by ZeroGen]", ""] and values[4] == [""]
     short = recorded({"type": "KSampler", "widgets_values": [5, "randomize", 20]})
     assert short == {"workflow": None, "unnamed": "KSampler"}
+
+
+def test_the_collect_node_is_defined(comfy: Comfy) -> None:
+    with comfy.http() as http:
+        node = http.get("/object_info/ZeroGenCollect").json()["ZeroGenCollect"]
+    assert node["category"] == "ZeroGen" and node["output_node"] is True
+    assert node["input"]["required"]["run"][0] == "ZEROGEN_RUN"
+    assert node["output"] == ["IMAGE", "VIDEO", "ZEROGEN_ASSET", "STRING"]
+    assert node["output_is_list"] == [False, True, False, False]
+
+
+def _collect(run: list[Any]) -> dict[str, Any]:
+    return {"class_type": "ZeroGenCollect", "inputs": {"run": run}}
+
+
+def _preview(images: list[Any]) -> dict[str, Any]:
+    return {"class_type": "PreviewImage", "inputs": {"images": images}}
+
+
+def test_submitted_runs_hold_their_media_back_for_collect(comfy: Comfy) -> None:
+    mia = _new_user(comfy, "mia")
+    with comfy.http(mia) as http:
+        http.post("/zerogen/key", json={"api_key": TEST_KEY}).raise_for_status()
+    graph = {
+        "1": _image("stub/still-1/generate", "a pier", mode="submit", count=2),
+        "2": _preview(["1", 0]),
+        "3": _collect(["1", 3]),
+        "4": _preview(["3", 0]),
+        "5": _video("stub/motion-1/text-to-video", "tides", mode="submit"),
+        "6": _collect(["5", 3]),
+        "7": {"class_type": "GetVideoComponents", "inputs": {"video": ["6", 1]}},
+        "8": _preview(["7", 0]),
+        "9": _preview(["6", 0]),
+    }
+    done = _run(comfy, mia, graph)
+    assert done["status"]["status_str"] == "success", done["status"]
+    outputs = done["outputs"]
+    # Submit mode shows and passes on no media; Collect does, of the kind the run made.
+    assert {"1", "2", "5", "9"}.isdisjoint(outputs)
+    assert len(outputs["3"]["images"]) == 2 and len(outputs["4"]["images"]) == 2
+    (preview,) = outputs["6"]["images"]
+    assert preview["filename"].endswith(".mp4") and preview["subfolder"] == "zerogen"
+    assert len(outputs["8"]["images"]) == 8  # the stub's one second at 8 frames a second
+
+
+def test_collect_says_still_running_then_collects_on_the_next_queue(comfy: Comfy) -> None:
+    nia = _new_user(comfy, "nia")
+    with comfy.http(nia) as http:
+        http.post("/zerogen/key", json={"api_key": TEST_KEY}).raise_for_status()
+    label = f"a slow tide {uuid.uuid4().hex[:6]}"
+    graph = {
+        "1": {"class_type": "ZeroGenTest_Submit", "inputs": {"label": label, "delay": 5.0}},
+        "2": _collect(["1", 0]),
+        "3": _preview(["2", 0]),
+    }
+    started = time.time()
+    early = _run(comfy, nia, graph)
+    assert early["status"]["status_str"] == "success", early["status"]
+    assert time.time() - started < 5  # the queue wasn't held for the run
+    assert {"2", "3"}.isdisjoint(early["outputs"])  # still running: nothing downstream ran
+    time.sleep(max(0.0, started + 6 - time.time()))
+    done = _run(comfy, nia, graph)
+    assert done["status"]["status_str"] == "success", done["status"]
+    assert "1" in _cached(done) and "2" not in _cached(done)
+    assert len(done["outputs"]["3"]["images"]) == 1
+    again = _run(comfy, nia, graph)
+    assert {"1", "2", "3"} <= set(_cached(again))
+
+
+def test_a_collected_result_never_stands_in_for_another_user_or_credential(comfy: Comfy) -> None:
+    oli, pia = _new_user(comfy, "oli"), _new_user(comfy, "pia")
+    for user in (oli, pia):
+        with comfy.http(user) as http:
+            http.post("/zerogen/key", json={"api_key": TEST_KEY}).raise_for_status()
+    prompt = f"a buoy {uuid.uuid4().hex[:6]}"
+    graph = {"1": _image("stub/still-1/generate", prompt, mode="submit"), "2": _collect(["1", 3])}
+    first = _run(comfy, oli, graph)
+    assert first["status"]["status_str"] == "success", first["status"]
+    assert len(first["outputs"]["2"]["images"]) == 1
+    assert {"1", "2"} <= set(_cached(_run(comfy, oli, graph)))
+    assert {"1", "2"}.isdisjoint(_cached(_run(comfy, pia, graph)))
+    with comfy.http(oli) as http:
+        http.post("/zerogen/key", json={"api_key": TEST_KEY}).raise_for_status()
+    assert {"1", "2"}.isdisjoint(_cached(_run(comfy, oli, graph)))  # a credential saved since

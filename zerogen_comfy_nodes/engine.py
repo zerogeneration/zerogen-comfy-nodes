@@ -11,6 +11,9 @@ recommendations 4 and 8).
   retried with the same idempotency key, so a lost response never starts a second run.
 - On Cancel, a run in flight is cancelled in ZeroGen, or left to finish there when the settings
   say so. A run left to finish stays in the journal, so queuing the request again picks it up.
+- A request that doesn't wait (submit and continue, revision item 3) returns once its run has
+  started, or once the journal's run for the same request and take is read; ZeroGen Collect
+  fetches the results on a later queue.
 
 Nothing here imports ComfyUI: `host` supplies the interrupt check and where progress goes.
 """
@@ -196,12 +199,15 @@ class RunRequest:
     take: int
     cap_micro_usd: int
     on_cancel: OnCancel
+    wait: bool = True
+    """False returns as soon as the run has started, without waiting for it to end."""
 
 
 @dataclass(frozen=True)
 class RunResult:
     run: Any
-    """The ended run, whatever its status: a failed or cancelled run can hold outputs too."""
+    """The ended run, whatever its status: a failed or cancelled run can hold outputs too. For
+    a request that doesn't wait, the run as it was when it started or was read."""
     reused: bool
     """True when the journal's earlier run for the same request and take was returned."""
 
@@ -235,10 +241,20 @@ async def run(
     ended = False
     try:
         if entry.get("run_id") and entry.get("status") in REUSED:
-            reused = await _reuse(client, entry["run_id"], watch, progress)
+            reused = await _read(
+                client, entry["run_id"], watch, progress, "reusing", "the same request and take"
+            )
             if reused is not None:
                 progress.run_id = reused.id
                 return RunResult(reused, reused=True)
+            journal.forget(key)
+            entry = {}
+        if entry.get("run_id") and entry.get("status") in IN_FLIGHT and not request.wait:
+            current = await _read(client, entry["run_id"], watch, progress, "picking up")
+            if current is not None:
+                journal.status(current.id, current.status)
+                progress.from_run(current)
+                return RunResult(current, reused=False)
             journal.forget(key)
             entry = {}
         if entry.get("run_id") and entry.get("status") in IN_FLIGHT:
@@ -263,8 +279,8 @@ async def run(
         run_id = started.id
         journal.started(key, started.id, started.status)
         progress.from_run(started)
-        if has_ended(started):
-            ended = True
+        if has_ended(started) or not request.wait:
+            ended = True  # a Cancel from here leaves the run alone
             return RunResult(started, reused=False)
         ended_run = await _wait(client, run_id, journal, watch, progress)
         ended = True
@@ -279,8 +295,16 @@ async def run(
         raise
 
 
-async def _reuse(client: AsyncZeroGen, run_id: str, watch: Watcher, progress: Progress) -> Any:
-    progress.update("reusing", f"{run_id}, the same request and take")
+async def _read(
+    client: AsyncZeroGen,
+    run_id: str,
+    watch: Watcher,
+    progress: Progress,
+    doing: str,
+    why: str = "started earlier",
+) -> Any:
+    """The journal's run, read once; None when this account can't read it."""
+    progress.update(doing, f"{run_id}, {why}")
     try:
         return await watch(client.runs.get(run_id))
     except ZeroGenError as error:
@@ -496,13 +520,17 @@ class NodeSession:
             inputs_folder=self.settings.inputs_folder,
         )
 
-    async def run(self, capability: Capability, body: dict[str, Any], *, take: int) -> RunResult:
-        """Runs `body`, capped by the user's setting for `capability`."""
+    async def run(
+        self, capability: Capability, body: dict[str, Any], *, take: int, wait: bool = True
+    ) -> RunResult:
+        """Runs `body`, capped by the user's setting for `capability`. With `wait` False, returns
+        once the run has started."""
         request = RunRequest(
             body=body,
             take=take,
             cap_micro_usd=self.settings.cap_micro_usd(capability),
             on_cancel=self.settings.on_cancel,
+            wait=wait,
         )
         return await run(
             self.client, request, journal=self.journal, watch=self.watch, progress=self.progress
