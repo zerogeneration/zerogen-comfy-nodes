@@ -11,6 +11,7 @@ Load Asset and Find Assets pick them up (revision item 3).
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import mimetypes
 import os
 import re
@@ -126,7 +127,7 @@ async def run_image(session: NodeSession, values: RunValues) -> ImageResult:
         download = await session.watch(session.client.assets.download(ref.id))
         blobs.append(download.content)
     frames = await asyncio.to_thread(decode_frames, blobs)
-    return ImageResult(frames, assets, run_info(result.run, reused=result.reused))
+    return ImageResult(frames, assets, await _final_info(session, result.run, result.reused))
 
 
 async def run_video(session: NodeSession, values: RunValues, folder: Path) -> VideoResult:
@@ -139,7 +140,17 @@ async def run_video(session: NodeSession, values: RunValues, folder: Path) -> Vi
     for index, ref in enumerate(assets, 1):
         session.progress.update("downloading", f"{index} of {len(assets)}")
         files.append(await download_file(session, ref, folder))
-    return VideoResult(tuple(files), assets, run_info(result.run, reused=result.reused))
+    return VideoResult(tuple(files), assets, await _final_info(session, result.run, result.reused))
+
+
+async def _final_info(session: NodeSession, run: Any, reused: bool) -> str:
+    """The node's last line. /v1 settles a run's billing after the run ends, so a run read as
+    it ended may still show its hold: it's read once more, after the downloads, for the
+    charge. A hold still there then says it hasn't settled yet."""
+    if not reused and run.billing.state == "held":
+        with contextlib.suppress(ZeroGenError):
+            run = await session.watch(session.client.runs.get(run.id))
+    return run_info(run, reused=reused)
 
 
 async def submit_run(session: NodeSession, values: RunValues, capability: Capability) -> Submitted:

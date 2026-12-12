@@ -81,6 +81,12 @@ def billing_text(billing: Any) -> str:
     if billing.state == "charged":
         return f"charged {usd(billing.charged_micro_usd)}"
     if billing.state == "held":
+        # /v1 settles a run after it ends, so an ended run's read can still show the hold.
+        hold = getattr(getattr(billing, "hold", None), "state", None)
+        if hold == "ended":
+            return f"{usd(billing.held_micro_usd)} held until it settles (a hold is not a charge)"
+        if hold == "needs_attention":
+            return f"{usd(billing.held_micro_usd)} held; ZeroGen is checking why it hasn't settled"
         return f"{usd(billing.held_micro_usd)} held (a hold is not a charge)"
     if billing.state == "released":
         return "nothing charged"

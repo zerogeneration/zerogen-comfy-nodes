@@ -12,7 +12,8 @@ Credentials it accepts:
 - Sign in with ZeroGen with its own app IDs (`apps.APPS[apps.STUB]`). A device code is approved
   on the first poll unless `auto_approve` is off; tests then call `approve` or `deny`.
 
-Runs end `run_seconds` after they start, or the request's `test.delaySeconds`. Their outputs
+Runs end `run_seconds` after they start, or the request's `test.delaySeconds`. A live run's
+billing stays held for `settle_seconds` after it ends, as `/v1` settles it then. Their outputs
 download as placeholders: a solid PNG in the requested aspect ratio for an image model, and a
 one-second MP4 (`VIDEO`) for a video model. `Prefer: wait` holds a response without blocking,
 so only async clients may read runs.
@@ -147,6 +148,8 @@ class StubApi:
     revoked_keys: set[str] = field(default_factory=set)
     run_seconds: float = 0.0
     """How long a run takes, unless the request's test.delaySeconds says otherwise."""
+    settle_seconds: float = 0.0
+    """How long a live run's billing stays held after the run ends."""
     run_cap: dict[str, int] = field(default_factory=lambda: {"test": 4, "live": 10})
     extra_projects: int = 0
     """More projects a live credential lists, after the stub's own, for pickers at scale."""
@@ -545,6 +548,7 @@ class _Run:
     aspect_ratio: str | None = None
     prompt: str | None = None
     folder_id: str | None = None
+    settle_seconds: float = 0.0
 
     def size(self) -> tuple[int, int]:
         """Placeholder images are 64 pixels on the long side, in the requested aspect ratio;
@@ -598,6 +602,8 @@ class _Run:
             status = {len(outputs): "succeeded", 0: "failed"}.get(succeeded, "partial")
         per_output = self.price // max(len(outputs), 1)
         test = self.mode == "test"
+        settling = not test and ended is not None and now < ended + self.settle_seconds
+        held = ended is None or settling
         return {
             "id": self.id,
             "projectId": self.project_id,
@@ -609,13 +615,13 @@ class _Run:
             "error": None,
             "billing": {
                 "mode": self.mode if test else "platform",
-                "state": "held" if ended is None else ("charged" if succeeded else "released"),
-                "hold": {"state": "running", "endedAt": None} if ended is None else None,
+                "state": "held" if held else ("charged" if succeeded else "released"),
+                "hold": {"state": "ended" if settling else "running", "endedAt": _iso(ended)}
+                if held
+                else None,
                 "quotedMicroUsd": self.price,
-                "heldMicroUsd": (0 if test else self.price) if ended is None else None,
-                "chargedMicroUsd": None
-                if ended is None
-                else (0 if test else per_output * succeeded),
+                "heldMicroUsd": (0 if test else self.price) if held else None,
+                "chargedMicroUsd": None if held else (0 if test else per_output * succeeded),
             },
             "createdBy": {"id": "user_stub", "name": None},
             "createdVia": "api",
@@ -693,6 +699,7 @@ def _create_run(stub: StubApi, request: httpx.Request) -> Reply:
         aspect_ratio=(body.get("output") or {}).get("aspectRatio"),
         prompt=body.get("prompt"),
         folder_id=body.get("folderId"),
+        settle_seconds=stub.settle_seconds,
     )
     if key:
         stub._idempotent[(organization["id"], key)] = run_id
