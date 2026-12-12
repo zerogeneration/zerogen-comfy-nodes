@@ -128,6 +128,15 @@ def test_a_missing_start_frame_is_the_api_s_refusal(factory: ClientFactory, tmp_
     assert refused.value.code == "validation_failed"
 
 
+def test_an_image_model_is_refused_before_anything_runs(
+    factory: ClientFactory, tmp_path: Path, stub: StubApi
+) -> None:
+    with pytest.raises(RunRefused) as refused:
+        execute(factory, tmp_path, RunValues("stub/still-1/generate", "a"))
+    assert refused.value.code == "wrong_capability" and "makes image" in refused.value.message
+    assert stub.runs == {}
+
+
 def test_duration_is_sent_only_when_set() -> None:
     assert output_fields(RunValues(TEXT)) == {}
     assert output_fields(RunValues(TEXT, duration_seconds=6.0)) == {"durationSeconds": 6}

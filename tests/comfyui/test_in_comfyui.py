@@ -464,3 +464,11 @@ def test_a_video_run_decodes_and_a_local_video_feeds_one(comfy: Comfy) -> None:
     refused = _run(comfy, jade, {"1": _video("stub/motion-1/image-to-video", "no frame")})
     assert refused["status"]["status_str"] == "error"
     assert "needs inputs" in str(refused["status"]["messages"])
+    # Its cache fingerprint is whom it runs as: another user runs the same graph afresh.
+    lee = _new_user(comfy, "lee")
+    with comfy.http(lee) as http:
+        http.post("/zerogen/key", json={"api_key": TEST_KEY}).raise_for_status()
+    text = {"1": _video("stub/motion-1/text-to-video", f"waves {uuid.uuid4().hex[:6]}")}
+    assert "1" not in _cached(_run(comfy, jade, text))
+    assert "1" in _cached(_run(comfy, jade, text))
+    assert "1" not in _cached(_run(comfy, lee, text))
