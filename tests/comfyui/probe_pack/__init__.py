@@ -182,10 +182,11 @@ class ZeroGenWorkflowProbe(io.ComfyNode):
 
 @PromptServer.instance.routes.get("/zerogen_probe/declared")
 async def declared(request: web.Request) -> web.Response:
-    """What the stub recorded for each declared asset, by asset ID, as the API reads it back."""
+    """The declaration the stub recorded for each declared asset, by asset ID, whole: assets
+    read back only part of it, without the workflow."""
     stub = _host().pack().backend.stub
     found = {
-        asset_id: asset.to_json(stub)["declared"]
+        asset_id: asset.declaration
         for asset_id, asset in list(stub.assets.items())
         if asset.declaration
     }
