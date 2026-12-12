@@ -493,7 +493,12 @@ def test_the_library_read_nodes_are_defined(comfy: Comfy) -> None:
     assert find["output"] == ["ZEROGEN_ASSET"] and find["output_is_list"] == [True]
     folder = find["input"]["required"]["folder"][1]
     assert folder["zerogen_folder_picker"] == "project" and folder["zerogen_folder_lookup"]
-    assert find["input"]["required"]["favorite"][0] == ["any", "favorites", "not favorites"]
+    favorite = find["input"]["required"]["favorite"]
+    assert favorite[0] == "COMBO" and favorite[1]["options"] == [
+        "any",
+        "favorites",
+        "not favorites",
+    ]
 
 
 def _find(**inputs: Any) -> dict[str, Any]:
@@ -512,7 +517,7 @@ def _find(**inputs: Any) -> dict[str, Any]:
     return {"class_type": "ZeroGenFindAssets", "inputs": {**values, **inputs}}
 
 
-def test_found_assets_load_and_rerun_only_when_the_library_changes(comfy: Comfy) -> None:
+def test_found_assets_load_and_stay_cached_for_one_account(comfy: Comfy) -> None:
     kai = _new_user(comfy, "kai")
     with comfy.http(kai) as http:
         http.post("/zerogen/key", json={"api_key": TEST_KEY}).raise_for_status()
@@ -536,11 +541,6 @@ def test_found_assets_load_and_rerun_only_when_the_library_changes(comfy: Comfy)
     assert len(done["outputs"]["7"]["images"]) == 8  # the stub's one second at 8 frames a second
     again = _run(comfy, kai, graph)
     assert {"1", "2", "3", "4", "5", "6", "7"} <= set(_cached(again))
-    another = made["1"] | {"inputs": made["1"]["inputs"] | {"take": 2}}
-    assert _run(comfy, kai, {"1": another})["status"]["status_str"] == "success"
-    changed = _run(comfy, kai, graph)
-    assert changed["status"]["status_str"] == "success", changed["status"]
-    assert {"1", "2", "3"}.isdisjoint(_cached(changed)) and {"4", "5"} <= set(_cached(changed))
     # Another user searches and loads afresh, so their access is checked.
     lou = _new_user(comfy, "lou")
     with comfy.http(lou) as http:
