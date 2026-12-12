@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -28,6 +29,7 @@ def test_changes_are_checked() -> None:
     [
         ({"cap_usd": {"image": 0}}, "cap_usd.image"),
         ({"cap_usd": {"image": -1}}, "cap_usd.image"),
+        ({"cap_usd": {"image": 0.0000001}}, "cap_usd.image"),  # $0 to the micro-dollar
         ({"cap_usd": {"image": float("nan")}}, "cap_usd.image"),
         ({"cap_usd": {"image": True}}, "cap_usd.image"),
         ({"cap_usd": {"image": "2"}}, "cap_usd.image"),
@@ -70,3 +72,19 @@ def test_a_bad_stored_value_falls_back_to_its_default(credentials: CredentialSto
     assert loaded.on_cancel == "finish"
     path.write_text("not json", "utf-8")
     assert SettingsStore(credentials).load("default") == DEFAULTS
+
+
+def test_a_destination_loads_whatever_order_the_file_holds(credentials: CredentialStore) -> None:
+    path = credentials.folder("default") / "settings.json"
+    path.write_text(json.dumps({"folder": "fold_1", "project": "proj_1"}), "utf-8")
+    loaded = SettingsStore(credentials).load("default")
+    assert (loaded.project, loaded.folder) == ("proj_1", "fold_1")
+
+
+def test_saves_at_once_each_keep_their_change(credentials: CredentialStore) -> None:
+    store = SettingsStore(credentials)
+    changes = [{"cap_usd": {"image": i}} if i % 2 else {"on_cancel": "finish"} for i in range(9)]
+    with ThreadPoolExecutor(8) as pool:
+        list(pool.map(lambda change: store.update("default", change), changes))
+    loaded = store.load("default")
+    assert loaded.on_cancel == "finish" and loaded.cap_usd["image"] != DEFAULTS.cap_usd["image"]

@@ -23,7 +23,7 @@ import math
 from dataclasses import asdict, dataclass, field, replace
 from typing import Any, Literal
 
-from .credentials import CredentialStore, write_private
+from .credentials import FILES, CredentialStore, write_private
 
 Capability = Literal["image", "video"]
 OnCancel = Literal["cancel", "finish"]
@@ -88,8 +88,12 @@ def apply(current: Settings, changes: dict[str, Any]) -> Settings:
 def _dollars(param: str, value: Any) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise InvalidSettings(param, "A cap is a number of dollars.")
-    if not math.isfinite(value) or value <= 0 or value > MAX_CAP_USD:
-        raise InvalidSettings(param, f"A cap is more than $0 and at most ${MAX_CAP_USD:,.0f}.")
+    # Caps are kept to the micro-dollar, so one that rounds to $0 is refused here rather than
+    # read back as no cap at all.
+    if not math.isfinite(value) or round(value, 6) <= 0 or value > MAX_CAP_USD:
+        raise InvalidSettings(
+            param, f"A cap is at least $0.000001 and at most ${MAX_CAP_USD:,.0f}."
+        )
     return round(float(value), 6)
 
 
@@ -101,13 +105,17 @@ class SettingsStore:
         """The user's settings; the defaults for anything not stored or no longer valid."""
         path = self.credentials.folder(user) / "settings.json"
         try:
-            stored = json.loads(path.read_text(encoding="utf-8"))
+            with FILES:
+                text = path.read_text(encoding="utf-8")
+            stored = json.loads(text)
         except (FileNotFoundError, ValueError):
             return DEFAULTS
         if not isinstance(stored, dict):
             return DEFAULTS
         settings = DEFAULTS
-        for name, value in stored.items():
+        # In the fields' order, not the file's: a folder is checked against its project.
+        for name in [n for n in DEFAULTS.to_json() if n in stored]:
+            value = stored[name]
             try:
                 settings = apply(settings, {name: value})
             except InvalidSettings:
@@ -115,7 +123,8 @@ class SettingsStore:
         return settings
 
     def update(self, user: str, changes: dict[str, Any]) -> Settings:
-        settings = apply(self.load(user), changes)
-        path = self.credentials.folder(user) / "settings.json"
-        write_private(path, json.dumps(settings.to_json()))
+        with FILES:  # two saves at once each keep their change
+            settings = apply(self.load(user), changes)
+            path = self.credentials.folder(user) / "settings.json"
+            write_private(path, json.dumps(settings.to_json()))
         return settings

@@ -112,6 +112,11 @@ def test_refusals_are_json(account: Account) -> None:
 def test_the_account_carries_the_exposure_warnings(account: Account) -> None:
     async def scenario(client: TestClient) -> None:
         assert (await body(await client.get("/zerogen/account")))["warnings"] == ["a warning"]
+        # Every route the dialog redraws from carries them.
+        saved = await body(await client.post("/zerogen/key", json={"api_key": TEST_KEY}))
+        assert saved["warnings"] == ["a warning"]
+        signed_out = await body(await client.post("/zerogen/signout", json={}))
+        assert signed_out["warnings"] == ["a warning"]
 
     serve(account, scenario)
 

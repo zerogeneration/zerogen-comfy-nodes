@@ -70,12 +70,15 @@ def _refusals(handler: Handler) -> Handler:
 def add_routes(routes: web.RouteTableDef, context: RouteContext) -> None:
     account, request_user = context.account, context.request_user
 
+    def described(request: web.Request, summary: dict[str, Any]) -> web.Response:
+        """An account summary for the dialog, which redraws from whichever route answered."""
+        return web.json_response({**summary, "warnings": context.warnings(request)})
+
     @routes.get("/zerogen/account")
     @_refusals
     async def get_account(request: web.Request) -> web.Response:
         fresh = request.rel_url.query.get("fresh") == "1"
-        summary = await account.summary(request_user(request), fresh=fresh)
-        return web.json_response({**summary, "warnings": context.warnings(request)})
+        return described(request, await account.summary(request_user(request), fresh=fresh))
 
     @routes.get("/zerogen/settings")
     @_refusals
@@ -118,12 +121,12 @@ def add_routes(routes: web.RouteTableDef, context: RouteContext) -> None:
         key = (await json_body(request)).get("api_key")
         if not isinstance(key, str):
             return error(400, "invalid_key", "Send api_key.")
-        return web.json_response(await account.store_key(request_user(request), key))
+        return described(request, await account.store_key(request_user(request), key))
 
     @routes.post("/zerogen/signout")
     @_refusals
     async def sign_out(request: web.Request) -> web.Response:
-        return web.json_response(await account.sign_out(request_user(request)))
+        return described(request, await account.sign_out(request_user(request)))
 
     @routes.post("/zerogen/organization")
     @_refusals
@@ -131,6 +134,6 @@ def add_routes(routes: web.RouteTableDef, context: RouteContext) -> None:
         organization = (await json_body(request)).get("id")
         if not isinstance(organization, str):
             return error(400, "invalid_organization", "Send id.")
-        return web.json_response(
-            await account.set_organization(request_user(request), organization)
+        return described(
+            request, await account.set_organization(request_user(request), organization)
         )
