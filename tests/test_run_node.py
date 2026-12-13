@@ -20,7 +20,7 @@ from zerogen_comfy_nodes.run_node import (
     ImageResult,
     RunValues,
     check_values,
-    output_fields,
+    chosen,
     run_image,
 )
 from zerogen_comfy_nodes.settings import DEFAULTS, Settings
@@ -66,10 +66,10 @@ def test_key(credentials: CredentialStore) -> None:
 
 
 def test_common_settings_left_to_the_model_are_not_sent() -> None:
-    assert output_fields(RunValues(STILL)) == {}
-    assert output_fields(RunValues(STILL, aspect_ratio="auto", resolution=" ")) == {}
+    assert chosen(RunValues(STILL)) == {}
+    assert chosen(RunValues(STILL, aspect_ratio="auto", resolution=" ")) == {}
     values = RunValues(STILL, aspect_ratio=" 16:9 ", resolution="2K", count=3)
-    assert output_fields(values) == {"aspectRatio": "16:9", "resolution": "2K", "count": 3}
+    assert chosen(values) == {"aspect_ratio": "16:9", "resolution": "2K", "count": 3}
 
 
 def test_values_are_checked_before_queuing() -> None:
@@ -89,6 +89,24 @@ def test_an_image_run_returns_frames_assets_and_info(
     assert result.assets[0].run_id is not None and result.assets[1].output_index == 1
     assert "succeeded · 2 of 2 outputs · charged $0.08" in result.info
     assert last_body(stub)["project"] == "proj_default"
+
+
+@pytest.mark.usefixtures("live")
+def test_each_widget_goes_where_the_model_takes_it(
+    factory: ClientFactory, tmp_path: Path, stub: StubApi, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sent: list[dict[str, Any]] = []
+    from zerogen_comfy_nodes import run_node
+
+    original = run_node.build
+    monkeypatch.setattr(run_node, "build", lambda **kw: sent.append(original(**kw)) or sent[-1])
+    values = RunValues(STILL, "a", aspect_ratio="16:9", resolution="2K")
+    execute(factory, tmp_path, values)
+    # Still 1 takes them as parameters, as Nano Banana 3 does; Still 0 takes neither.
+    assert sent[0]["parameters"] == {"aspect_ratio": "16:9", "resolution": "2K"}
+    assert last_body(stub)["size"] == (64, 36)
+    execute(factory, tmp_path, replace(values, model_id="stub/still-0/generate"))
+    assert "parameters" not in sent[1] and "output" not in sent[1]
 
 
 @pytest.mark.usefixtures("live")

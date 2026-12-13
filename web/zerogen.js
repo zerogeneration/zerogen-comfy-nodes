@@ -950,7 +950,7 @@ function addQuoteLine(nodeType, nodeData) {
   const removed = nodeType.prototype.onRemoved;
   nodeType.prototype.onNodeCreated = function () {
     const result = created?.apply(this, arguments);
-    this.zerogenQuote = { capability, text: "Quote: pick a model", status: null, key: null, timer: null, asked: 0 };
+    this.zerogenQuote = { capability, text: "Quote: pick a model", status: null, key: null, fieldsKey: null, timer: null, asked: 0 };
     quoted.add(this);
     return result;
   };
@@ -1023,8 +1023,43 @@ function keepAssets({ detail }) {
   if (Array.isArray(ids)) lastAssets.set(String(detail.display_node ?? detail.node), ids.filter((id) => typeof id === "string"));
 }
 
+// The common widgets a model may or may not take, as `fields.py` names them.
+const FIELD_WIDGETS = ["aspect_ratio", "resolution", "count", "duration_seconds"];
+
+// Disables each common widget the node's model doesn't take, so its value isn't sent, and lists
+// the values the model takes in the others' tooltips. Unknown (no model yet, a wired model, not
+// signed in): every widget stays as it is.
+function refreshFields(node) {
+  const state = node.zerogenQuote;
+  const wired = node.inputs?.some((input) => input.name === "model_id" && input.link != null);
+  const id = wired ? "" : String(node.widgets?.find((w) => w.name === "model_id")?.value ?? "").trim();
+  const key = JSON.stringify([quoteEpoch, id]);
+  if (key === state.fieldsKey) return;
+  state.fieldsKey = key;
+  if (!id) { applyFields(node, null); return; }
+  call(`/zerogen/model?id=${encodeURIComponent(id)}`)
+    .then((model) => { if (state.fieldsKey === key) applyFields(node, model); })
+    .catch(() => { if (state.fieldsKey === key) applyFields(node, null); });
+}
+
+function applyFields(node, model) {
+  for (const name of FIELD_WIDGETS) {
+    const widget = node.widgets?.find((w) => w.name === name);
+    if (!widget) continue;
+    if (!("zerogenTooltip" in widget)) widget.zerogenTooltip = widget.tooltip;
+    const field = model?.fields?.[name];
+    widget.disabled = model != null && !field;
+    widget.tooltip = !model ? widget.zerogenTooltip
+      : !field ? `${model.id} doesn't take this, so it isn't sent.`
+      : field.options ? `${widget.zerogenTooltip ?? ""} ${model.id} takes ${field.options.join(", ")}.`.trim()
+      : widget.zerogenTooltip;
+  }
+  node.setDirtyCanvas?.(true, true);
+}
+
 function refreshQuotes() {
   for (const node of quoted) {
+    refreshFields(node);
     const state = node.zerogenQuote;
     const values = quoteValues(node);
     const key = JSON.stringify([quoteEpoch, values]);

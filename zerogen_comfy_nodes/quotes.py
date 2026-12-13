@@ -16,8 +16,10 @@ from zerogen import ZeroGenError
 from .body import InvalidRequest, build, parse_settings, request_key
 from .catalog import UserCache
 from .clients import ClientFactory
+from .fields import place
+from .models import ModelCatalog
 from .money import usd
-from .run_node import IMAGE_ROLES, SAFE_ID, VIDEO_ROLES, RunValues, check_values, output_fields
+from .run_node import IMAGE_ROLES, SAFE_ID, VIDEO_ROLES, RunValues, check_values, chosen
 from .settings import Capability
 
 CACHE_SECONDS = 600
@@ -79,8 +81,9 @@ def inputs_from_json(body: dict[str, Any]) -> tuple[list[tuple[str, str]], Pendi
 
 
 class QuoteBook:
-    def __init__(self, factory: ClientFactory) -> None:
+    def __init__(self, factory: ClientFactory, models: ModelCatalog) -> None:
         self.factory = factory
+        self.models = models
         # A quote read with a credential that has changed since isn't kept (`UserCache`).
         self._cache: UserCache[dict[str, Any]] = UserCache(None, CACHE_SECONDS)
 
@@ -106,11 +109,12 @@ class QuoteBook:
         for socket, _ in inputs or ():
             if socket not in roles:
                 raise InvalidRequest(f"inputs.{socket}", f"The {capability} node has no {socket}.")
+        detail = await self.models.detail(user, values.model_id)
         body = build(
             model=values.model_id,
             prompt=values.prompt or None,
             inputs=[(roles[socket], asset_id) for socket, asset_id in inputs or ()],
-            output=output_fields(values),
+            fields=place(detail["schema"], chosen(values)),
             settings=parse_settings(values.settings),
         )
 

@@ -38,11 +38,12 @@ def request_user(request: web.Request) -> str:
 def serve(account: Account, scenario: Scenario) -> None:
     async def main() -> None:
         routes = web.RouteTableDef()
+        models = ModelCatalog(account.factory)
         context = RouteContext(
             account=account,
             settings=SettingsStore(account.credentials),
-            models=ModelCatalog(account.factory),
-            quotes=QuoteBook(account.factory),
+            models=models,
+            quotes=QuoteBook(account.factory, models),
             library=LibraryPickers(account.factory),
             request_user=request_user,
             warnings=lambda request: ["a warning"],
@@ -169,6 +170,35 @@ def test_the_model_picker_reads_the_user_s_catalog(account: Account) -> None:
 LIVE_KEY = "zg_live_" + "q" * 24
 
 
+def test_the_model_route_says_where_each_widget_goes(account: Account) -> None:
+    async def scenario(client: TestClient) -> None:
+        await client.post("/zerogen/key", json={"api_key": LIVE_KEY})
+        still = await body(await client.get("/zerogen/model?id=stub/still-1/generate"))
+        assert still["capability"] == "image"
+        assert still["fields"]["aspect_ratio"]["path"] == "parameters.aspect_ratio"
+        assert still["fields"]["duration_seconds"] is None
+        older = await body(await client.get("/zerogen/model?id=stub/still-0/generate"))
+        assert older["fields"]["aspect_ratio"] is None and older["fields"]["resolution"] is None
+        video = await body(await client.get("/zerogen/model?id=stub/motion-1/text-to-video"))
+        assert video["fields"]["duration_seconds"]["path"] == "output.durationSeconds"
+        bad = await client.get("/zerogen/model?id=nope")
+        assert bad.status == 400 and (await body(bad))["error"]["param"] == "id"
+        missing = await client.get("/zerogen/model?id=stub/none-1/generate")
+        assert missing.status == 502
+
+    serve(account, scenario)
+
+
+def test_a_quote_leaves_out_what_the_model_doesn_t_take(account: Account) -> None:
+    async def scenario(client: TestClient) -> None:
+        await client.post("/zerogen/key", json={"api_key": LIVE_KEY})
+        image = {"capability": "image", "model_id": "stub/still-0/generate", "prompt": "a"}
+        quoted = await client.post("/zerogen/quote", json={**image, "aspect_ratio": "16:9"})
+        assert quoted.status == 200 and (await body(quoted))["text"] == "Quote $0.04"
+
+    serve(account, scenario)
+
+
 def test_the_quote_line(account: Account, stub: StubApi) -> None:
     async def scenario(client: TestClient) -> None:
         image = {"capability": "image", "model_id": "stub/still-1/generate", "prompt": "a"}
@@ -276,7 +306,7 @@ def test_the_project_and_folder_pickers(account: Account, stub: StubApi) -> None
 def test_a_quote_read_with_a_credential_since_replaced_isn_t_kept(
     account: Account, stub: StubApi, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    quotes = QuoteBook(account.factory)
+    quotes = QuoteBook(account.factory, ModelCatalog(account.factory))
     session = account.factory.session
     values = RunValues("stub/still-1/generate", "a lighthouse")
 
@@ -290,6 +320,7 @@ def test_a_quote_read_with_a_credential_since_replaced_isn_t_kept(
                 yield client
             await gate.wait()  # the quote was read with the test key; it lands after the switch
 
+        await quotes.models.detail("default", values.model_id)  # read before, as a node does
         monkeypatch.setattr(account.factory, "session", slow)
         old = asyncio.ensure_future(quotes.quote("default", "image", values))
         await asyncio.sleep(0.05)

@@ -93,14 +93,15 @@ def build(
     model: str,
     prompt: str | None = None,
     inputs: Sequence[tuple[str, str]] = (),
-    output: Mapping[str, Any] | None = None,
+    fields: Mapping[str, Mapping[str, Any]] | None = None,
     settings: Mapping[str, Any] | None = None,
     seed: int | None = None,
     project_id: str | None = None,
     folder_id: str | None = None,
 ) -> dict[str, Any]:
-    """The create body. `output` holds the node's own output widgets, None meaning the model's
-    default; `settings` is `parse_settings`'s result."""
+    """The create body. `fields` holds the node's own widgets by request object, such as
+    `{"parameters": {"aspect_ratio": "16:9"}}` (`fields.place`); `settings` is
+    `parse_settings`'s result."""
     checked = check_model_id(model)
     if checked is not True:
         raise InvalidRequest("model_id", checked)
@@ -110,18 +111,17 @@ def build(
     if inputs:
         body["inputs"] = [{"role": role, "assetId": asset_id} for role, asset_id in inputs]
     extra = dict(settings or {})
-    merged = dict(extra.pop("output", {}))
-    for key, value in (output or {}).items():
-        if value is None:
-            continue
-        if key in merged:
-            raise InvalidRequest(
-                f"settings.output.{key}",
-                f"output.{key} is set both on the node and in settings; keep one.",
-            )
-        merged[key] = value
-    if merged:
-        body["output"] = merged
+    for group in ("output", "parameters"):
+        merged = dict(extra.pop(group, {}))
+        for key, value in (fields or {}).get(group, {}).items():
+            if key in merged:
+                raise InvalidRequest(
+                    f"settings.{group}.{key}",
+                    f"{group}.{key} is set both on the node and in settings; keep one.",
+                )
+            merged[key] = value
+        if merged:
+            body[group] = merged
     body.update(extra)
     if seed is not None:
         body["seed"] = seed

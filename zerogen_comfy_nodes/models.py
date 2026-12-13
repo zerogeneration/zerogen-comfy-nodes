@@ -53,11 +53,13 @@ def _describe(model: Any) -> dict[str, Any]:
 
 
 class ModelCatalog:
-    """Each ComfyUI user's catalog, by capability, cached for ten minutes."""
+    """Each ComfyUI user's catalog, by capability, and each model's detail, cached for ten
+    minutes."""
 
     def __init__(self, factory: ClientFactory) -> None:
         self.factory = factory
         self._cache: UserCache[list[dict[str, Any]]] = UserCache(self._load, CACHE_SECONDS)
+        self._details: UserCache[dict[str, Any]] = UserCache(self._load_detail, CACHE_SECONDS)
 
     async def list(self, user: str, capability: Capability, *, fresh: bool = False) -> dict:
         fetched_at, models = await self._cache.get(user, capability, fresh=fresh)
@@ -68,5 +70,17 @@ class ModelCatalog:
             listed = client.models.list(capability=capability, limit=PAGE_SIZE)
             return [_describe(model) async for model in listed]
 
+    async def detail(self, user: str, model_id: str) -> dict[str, Any]:
+        """The model's capability and request schema. Raises the API's error for a model the
+        catalog doesn't list."""
+        _, detail = await self._details.get(user, model_id.strip())
+        return detail
+
+    async def _load_detail(self, user: str, model_id: str) -> dict[str, Any]:
+        async with self.factory.session(user) as client:
+            model = await client.models.get(model_id)
+        return {"id": model.id, "capability": model.capability, "schema": model.request_schema}
+
     def forget(self, user: str) -> None:
         self._cache.forget(user)
+        self._details.forget(user)

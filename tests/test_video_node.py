@@ -22,7 +22,7 @@ from zerogen_comfy_nodes.run_node import (
     RunValues,
     VideoResult,
     check_values,
-    output_fields,
+    chosen,
     run_video,
 )
 from zerogen_comfy_nodes.settings import DEFAULTS, Settings
@@ -131,9 +131,9 @@ def test_an_image_model_is_refused_before_anything_runs(
 
 
 def test_duration_is_sent_only_when_set() -> None:
-    assert output_fields(RunValues(TEXT)) == {}
-    assert output_fields(RunValues(TEXT, duration_seconds=6.0)) == {"durationSeconds": 6}
-    assert output_fields(RunValues(TEXT, duration_seconds=2.5)) == {"durationSeconds": 2.5}
+    assert chosen(RunValues(TEXT)) == {}
+    assert chosen(RunValues(TEXT, duration_seconds=6.0)) == {"duration_seconds": 6}
+    assert chosen(RunValues(TEXT, duration_seconds=2.5)) == {"duration_seconds": 2.5}
 
 
 def test_duration_is_checked_before_queuing() -> None:

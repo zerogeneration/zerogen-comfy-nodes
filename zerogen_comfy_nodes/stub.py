@@ -436,15 +436,26 @@ _RATIOS = ["1:1", "16:9", "9:16", "4:3", "3:4"]
 
 
 def _schema(model: dict[str, Any]) -> dict[str, Any]:
-    """A small request schema in the API's shape: the fields and roles each stub model takes."""
+    """A small request schema in the API's shape: the fields and roles each stub model takes.
+    Its layouts follow real models': Still 1 takes its aspect ratio and resolution as
+    `parameters`, as Nano Banana 3 does; Still 0 only a size, as FLUX.2 Pro does; and the video
+    models take theirs as `output`, as Kling does."""
     capability, operation = model["capability"], model["operation"]
-    output: dict[str, Any] = {"aspectRatio": {"enum": _RATIOS}}
-    if capability == "image":
+    output: dict[str, Any] = {}
+    parameters: dict[str, Any] = {}
+    if model["id"].startswith("stub/still-0/"):
+        output |= {"count": {"enum": [1]}}
+        output |= {"size": {"type": "string", "pattern": "^(auto|[1-9][0-9]*x[1-9][0-9]*)$"}}
+    elif capability == "image":
         output |= {"count": {"type": "integer", "minimum": 1, "maximum": 4}}
-        output |= {"resolution": {"enum": ["1K", "2K"]}}
+        parameters |= {"aspect_ratio": {"enum": ["auto", *_RATIOS]}}
+        parameters |= {"resolution": {"enum": ["1K", "2K"]}}
     elif capability == "video":
+        output |= {"aspectRatio": {"enum": _RATIOS}}
         output |= {"durationSeconds": {"type": "number", "minimum": 1, "maximum": 10}}
         output |= {"resolution": {"enum": ["720p", "1080p"]}}
+    else:
+        output |= {"aspectRatio": {"enum": _RATIOS}}
     roles = {
         "edit": {
             "source": {"minItems": 1, "maxItems": 1},
@@ -461,7 +472,7 @@ def _schema(model: dict[str, Any]) -> dict[str, Any]:
         "model": {"const": model["id"]},
         "prompt": {"type": "string", "minLength": 1},
         "output": {"type": "object", "properties": output, "additionalProperties": False},
-        "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
+        "parameters": {"type": "object", "properties": parameters, "additionalProperties": False},
     }
     if roles:
         properties["inputs"] = {"type": "array", "x-roles": roles}
@@ -555,7 +566,8 @@ class _Run:
         placeholder videos are `VIDEO_SIZE`."""
         if self.model["capability"] == "video":
             return VIDEO_SIZE
-        across, down = (int(n) for n in (self.aspect_ratio or "1:1").split(":"))
+        ratio = self.aspect_ratio if self.aspect_ratio not in (None, "auto") else "1:1"
+        across, down = (int(n) for n in ratio.split(":"))
         if across >= down:
             return 64, max(1, round(64 * down / across))
         return max(1, round(64 * across / down)), 64
@@ -696,7 +708,8 @@ def _create_run(stub: StubApi, request: httpx.Request) -> Reply:
         created=now,
         ends=now + seconds,
         outcomes=outcomes[:count],
-        aspect_ratio=(body.get("output") or {}).get("aspectRatio"),
+        aspect_ratio=(body.get("output") or {}).get("aspectRatio")
+        or (body.get("parameters") or {}).get("aspect_ratio"),
         prompt=body.get("prompt"),
         folder_id=body.get("folderId"),
         settle_seconds=stub.settle_seconds,
@@ -758,18 +771,19 @@ def _check_request(model: dict[str, Any], body: dict[str, Any]) -> httpx.Respons
     for name in schema["required"]:
         if name not in body:
             return invalid(name, f"{model['id']} needs {name}.")
-    output_schema = properties["output"]["properties"]
-    for name, value in (body.get("output") or {}).items():
-        field_schema = output_schema.get(name)
-        if field_schema is None:
-            return invalid(f"output.{name}", f"{model['id']} doesn't take output.{name}.")
-        if "enum" in field_schema and value not in field_schema["enum"]:
-            return invalid(f"output.{name}", f"output.{name} is one of {field_schema['enum']}.")
-        low, high = field_schema.get("minimum"), field_schema.get("maximum")
-        if low is not None and not (low <= value <= high):
-            return invalid(f"output.{name}", f"output.{name} is {low} to {high}.")
-    for name in body.get("parameters") or {}:
-        return invalid(f"parameters.{name}", f"{model['id']} doesn't take parameters.{name}.")
+    for group in ("output", "parameters"):
+        group_schema = properties[group]["properties"]
+        for name, value in (body.get(group) or {}).items():
+            field_schema = group_schema.get(name)
+            if field_schema is None:
+                return invalid(f"{group}.{name}", f"{model['id']} doesn't take {group}.{name}.")
+            if "enum" in field_schema and value not in field_schema["enum"]:
+                return invalid(
+                    f"{group}.{name}", f"{group}.{name} is one of {field_schema['enum']}."
+                )
+            low, high = field_schema.get("minimum"), field_schema.get("maximum")
+            if low is not None and not (low <= value <= high):
+                return invalid(f"{group}.{name}", f"{group}.{name} is {low} to {high}.")
     roles = properties.get("inputs", {}).get("x-roles", {})
     given: dict[str, int] = {}
     for index, item in enumerate(body.get("inputs") or []):

@@ -67,7 +67,7 @@ class Pack:
         self.account = Account(backend, self.credentials, self.clients)
         self.settings = SettingsStore(self.credentials)
         self.models = ModelCatalog(self.clients)
-        self.quotes = QuoteBook(self.clients)
+        self.quotes = QuoteBook(self.clients, self.models)
         self.library = LibraryPickers(self.clients)
         self.account.on_change += [self.models.forget, self.quotes.forget, self.library.forget]
 
@@ -178,10 +178,11 @@ def progress(node_id: str) -> Progress:
     """The line under the node, sent to the browser that queued the prompt. A prompt queued
     without a client ID, from a script, gets its status from `run_info` instead."""
 
-    def say(text: str) -> None:
+    def say(text: str, full: str | None = None) -> None:
         server = PromptServer.instance
         if server.client_id is not None:
-            server.send_sync(STATUS_EVENT, {"node": node_id, "text": text}, server.client_id)
+            event = {"node": node_id, "text": text} | ({"full": full} if full else {})
+            server.send_sync(STATUS_EVENT, event, server.client_id)
 
     return Progress(say)
 

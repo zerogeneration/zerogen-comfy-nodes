@@ -22,8 +22,9 @@ from .account import Account, AccountError, describe
 from .body import InvalidRequest
 from .clients import NotSignedIn
 from .credentials import UnknownUser
+from .fields import describe as describe_fields
 from .library import ASSET_TYPES, LibraryPickers
-from .models import CAPABILITIES, ModelCatalog
+from .models import CAPABILITIES, ModelCatalog, check_model_id
 from .quotes import QuoteBook, inputs_from_json, values_from_json
 from .run_node import SAFE_ID
 from .settings import CAPABILITIES as RUN_CAPABILITIES
@@ -139,6 +140,24 @@ def add_routes(routes: web.RouteTableDef, context: RouteContext) -> None:
             )
         fresh = request.rel_url.query.get("fresh") == "1"
         return web.json_response(await context.models.list(user, capability, fresh=fresh))
+
+    @routes.get("/zerogen/model")
+    @_refusals
+    async def get_model(request: web.Request) -> web.Response:
+        """Where the model takes each of a run node's common widgets, so the node can disable
+        the ones it doesn't take."""
+        model_id = request.rel_url.query.get("id", "")
+        checked = check_model_id(model_id)
+        if checked is not True:
+            raise InvalidRequest("id", checked)
+        detail = await context.models.detail(request_user(request), model_id)
+        return web.json_response(
+            {
+                "id": detail["id"],
+                "capability": detail["capability"],
+                "fields": describe_fields(detail["schema"]),
+            }
+        )
 
     @routes.get("/zerogen/projects")
     @_refusals

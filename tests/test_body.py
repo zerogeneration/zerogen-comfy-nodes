@@ -18,7 +18,7 @@ def test_a_body_from_widgets_and_settings() -> None:
         model=" stub/still-1/edit ",
         prompt="a lighthouse at dusk",
         inputs=[("source", "asset_1"), ("reference", "asset_2")],
-        output={"aspectRatio": "16:9", "count": None},
+        fields={"output": {"aspectRatio": "16:9"}, "parameters": {"resolution": "2K"}},
         settings=settings,
         seed=7,
         project_id="proj_1",
@@ -31,7 +31,7 @@ def test_a_body_from_widgets_and_settings() -> None:
             {"role": "reference", "assetId": "asset_2"},
         ],
         "output": {"quality": "high", "aspectRatio": "16:9"},
-        "parameters": {"guidance": 4},
+        "parameters": {"guidance": 4, "resolution": "2K"},
         "seed": 7,
         "projectId": "proj_1",
     }
@@ -42,10 +42,17 @@ def test_a_setting_in_two_places_is_refused() -> None:
     with pytest.raises(InvalidRequest) as refused:
         build(
             model="stub/still-1/generate",
-            output={"aspectRatio": "1:1"},
+            fields={"output": {"aspectRatio": "1:1"}},
             settings=parse_settings('{"output": {"aspectRatio": "16:9"}}'),
         )
     assert refused.value.param == "settings.output.aspectRatio"
+    with pytest.raises(InvalidRequest) as refused:
+        build(
+            model="stub/still-1/generate",
+            fields={"parameters": {"aspect_ratio": "1:1"}},
+            settings=parse_settings('{"parameters": {"aspect_ratio": "16:9"}}'),
+        )
+    assert refused.value.param == "settings.parameters.aspect_ratio"
 
 
 @pytest.mark.parametrize(

@@ -25,6 +25,7 @@ from zerogen import ZeroGenError
 
 from .body import InvalidRequest, build, check_number, parse_settings
 from .engine import NodeSession, RunRefused, has_ended
+from .fields import place
 from .models import check_model_id
 from .outputs import AssetRef, decode_frames, outputs_of, run_info
 from .settings import Capability
@@ -84,19 +85,20 @@ class Submitted:
     """The run's info, and where its outputs land."""
 
 
-def output_fields(values: RunValues) -> dict[str, Any]:
-    """The common output settings the node sets, leaving out each one left to the model."""
-    fields: dict[str, Any] = {}
+def chosen(values: RunValues) -> dict[str, Any]:
+    """The common widgets the node sets, by widget name, leaving out each one left to the
+    model. `fields.place` puts them where the model's schema has them."""
+    picked: dict[str, Any] = {}
     if values.aspect_ratio.strip() not in AUTO:
-        fields["aspectRatio"] = values.aspect_ratio.strip()
+        picked["aspect_ratio"] = values.aspect_ratio.strip()
     if values.resolution.strip() not in AUTO:
-        fields["resolution"] = values.resolution.strip()
+        picked["resolution"] = values.resolution.strip()
     if values.count != 1:
-        fields["count"] = values.count
+        picked["count"] = values.count
     if values.duration_seconds:
         seconds = values.duration_seconds
-        fields["durationSeconds"] = int(seconds) if seconds == int(seconds) else seconds
-    return fields
+        picked["duration_seconds"] = int(seconds) if seconds == int(seconds) else seconds
+    return picked
 
 
 def check_values(values: RunValues, *, model: bool = True) -> bool | str:
@@ -190,7 +192,7 @@ async def _body(
         model=values.model_id,
         prompt=values.prompt or None,
         inputs=inputs,
-        output=output_fields(values),
+        fields=place(schema, chosen(values)),
         settings=parse_settings(values.settings),
         seed=seed,
         project_id=project_id,
@@ -245,9 +247,9 @@ async def download_file(session: NodeSession, ref: AssetRef, folder: Path) -> Pa
 async def _request_schema(
     session: NodeSession, model_id: str, capability: Capability
 ) -> dict[str, Any]:
-    """The model's request schema, which says whether it takes a seed. A model the
-    organization's catalog doesn't list, or one that makes something other than `capability`,
-    is refused here, before anything is uploaded or run."""
+    """The model's request schema, which says whether it takes a seed and where each widget's
+    value goes. A model the organization's catalog doesn't list, or one that makes something
+    other than `capability`, is refused here, before anything is uploaded or run."""
     try:
         model = await session.watch(session.client.models.get(model_id.strip()))
     except ZeroGenError as error:
