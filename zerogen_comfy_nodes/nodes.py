@@ -111,7 +111,7 @@ async def _submit(node_id: str, values: RunValues, capability: Capability) -> io
         except BaseException as error:
             session.report(error)
             raise
-        session.progress.end(f"ZeroGen: {submitted.info}")
+        session.progress.end(f"ZeroGen: {submitted.line}", f"ZeroGen: {submitted.info}")
     return io.NodeOutput(_held(), _held(), submitted.info)
 
 

@@ -103,8 +103,9 @@ class Progress:
     many outputs are ready, and the quote. Every line is said with credentials removed, as error
     text can carry them."""
 
-    def __init__(self, say: Callable[[str], None]) -> None:
+    def __init__(self, say: Callable[..., None]) -> None:
         self._say = say
+        """Takes the line, and for a line cut short, the full text after it."""
         self.started = time.monotonic()
         self.status = "starting"
         self.detail = ""
@@ -127,10 +128,14 @@ class Progress:
     def say(self, text: str) -> None:
         self._say(redact_text(text))
 
-    def end(self, text: str) -> None:
-        """The node's last line, which stays: the ticker says nothing after it."""
+    def end(self, text: str, full: str | None = None) -> None:
+        """The node's last line, which stays: the ticker says nothing after it. `full` is the
+        whole sentence when `text` is a short form of it, for the line's tooltip."""
         self.ended = True
-        self.say(text)
+        if full is None:
+            self.say(text)
+        else:
+            self._say(redact_text(text), redact_text(full))
 
     def stopped(self) -> None:
         """The last line after a Cancel, unless the run's cancel already said one."""

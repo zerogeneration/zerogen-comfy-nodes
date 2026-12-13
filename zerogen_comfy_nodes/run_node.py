@@ -27,7 +27,7 @@ from .body import InvalidRequest, build, check_number, parse_settings
 from .engine import NodeSession, RunRefused, has_ended
 from .fields import place
 from .models import check_model_id
-from .outputs import AssetRef, decode_frames, outputs_of, run_info
+from .outputs import AssetRef, decode_frames, money_short, outputs_of, run_info
 from .settings import Capability
 from .uploads import Uploads
 
@@ -83,6 +83,8 @@ class Submitted:
     run_id: str
     info: str
     """The run's info, and where its outputs land."""
+    line: str
+    """A short form of `info` for the node's status line."""
 
 
 def chosen(values: RunValues) -> dict[str, Any]:
@@ -164,10 +166,16 @@ async def submit_run(session: NodeSession, values: RunValues, capability: Capabi
     body = await _body(session, values, capability, roles)
     result = await session.run(capability, body, take=values.take, wait=False)
     where = await session.destinations.describe(values.project, values.folder, session.settings)
-    info = run_info(result.run, reused=result.reused)
-    if has_ended(result.run):
-        return Submitted(result.run.id, f"{info}; it's in {where}")
-    return Submitted(result.run.id, f"{info}; it lands in {where}, and Cancel leaves it running")
+    run = result.run
+    info = run_info(run, reused=result.reused)
+    short = f"{run.id} · {run.status} · {money_short(run.billing, reused=result.reused)}"
+    if has_ended(run):
+        return Submitted(run.id, f"{info}; it's in {where}", f"{short} · in {where}")
+    return Submitted(
+        run.id,
+        f"{info}; it lands in {where}, and Cancel leaves it running",
+        f"{short} · lands in {where}",
+    )
 
 
 async def _body(

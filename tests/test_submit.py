@@ -82,6 +82,10 @@ def test_submit_returns_once_the_run_starts_and_says_where_it_lands(
     assert submitted.info.endswith(
         "; it lands in SH010/stills in Default, and Cancel leaves it running"
     )
+    # The node's line says it in short; the full sentence is its tooltip and run_info.
+    assert submitted.line == (
+        f"{submitted.run_id} · running · $0.08 held · lands in SH010/stills in Default"
+    )
     assert [path for _, path in stub.calls if path.startswith("/v1/runs/")] == []  # never waited
     # Waiting on the same take later picks the run up: nothing starts twice.
     until_ended(stub, submitted.run_id)

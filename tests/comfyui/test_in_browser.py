@@ -456,12 +456,27 @@ def test_submit_mode_says_where_the_run_is(page: Any, run_graph: dict[str, int])
     image = run_graph["image"]
     _set(page, image, mode="submit", take=2)
     _queue(page)
-    line = _wait_status(page, image, r"; it(?:'s in| lands in) ")
+    line = _wait_status(page, image, r" · (?:in|lands in) ")
     assert line.startswith("ZeroGen: ") and run_graph["first_run"] not in line
+    # The node shows it in short; its tooltip has the whole sentence, as run_info does.
+    full = page.evaluate("(id) => zg.node(id).zerogenLine.full", image)
+    assert re.search(r"; it(?:'s in| lands in) ", full)
     if " lands in " in line:
-        assert line.endswith(", and Cancel leaves it running")
+        assert full.endswith(", and Cancel leaves it running")
     _one_status_line(page, image)
     assert _width(page, image) == run_graph["width"]
+
+
+def test_a_model_s_widgets_follow_its_schema(page: Any) -> None:
+    """A widget the model doesn't take is disabled, so its value isn't sent."""
+    _clear(page)
+    image = _add(page, "ZeroGenImage", (80, 160), model_id="stub/still-0/generate")
+    disabled = "([id, n]) => zg.widget(zg.node(id), n).disabled === true"
+    page.wait_for_function(disabled, arg=[image, "aspect_ratio"])
+    assert page.evaluate(disabled, [image, "resolution"])
+    assert not page.evaluate(disabled, [image, "count"])
+    _set(page, image, model_id="stub/still-1/generate")
+    page.wait_for_function(f"(a) => !({disabled})(a)", arg=[image, "aspect_ratio"])
 
 
 def test_load_asset_and_find_assets_return_a_stub_asset(page: Any) -> None:

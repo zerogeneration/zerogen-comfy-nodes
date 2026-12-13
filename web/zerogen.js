@@ -882,7 +882,7 @@ function addStatusLine(nodeType, nodeData) {
           : (globalThis.LiteGraph?.WIDGET_SECONDARY_TEXT_COLOR ?? "#9a9aa2");
         const { rows, cut } = fitRows(ctx, text.replace(/^ZeroGen: /, ""), width - 30, LINE_ROWS);
         rows.forEach((row, i) => ctx.fillText(row, 15, y + 15 + i * LINE_ROW_PX));
-        line.tooltip = cut ? text : undefined;
+        line.tooltip = (status && state.full) || (cut ? text : undefined);
         ctx.restore();
       },
     });
@@ -950,7 +950,7 @@ function addQuoteLine(nodeType, nodeData) {
   const removed = nodeType.prototype.onRemoved;
   nodeType.prototype.onNodeCreated = function () {
     const result = created?.apply(this, arguments);
-    this.zerogenQuote = { capability, text: "Quote: pick a model", status: null, key: null, fieldsKey: null, timer: null, asked: 0 };
+    this.zerogenQuote = { capability, text: "Quote: pick a model", status: null, full: null, key: null, fieldsKey: null, timer: null, asked: 0 };
     quoted.add(this);
     return result;
   };
@@ -1064,7 +1064,7 @@ function refreshQuotes() {
     const values = quoteValues(node);
     const key = JSON.stringify([quoteEpoch, values]);
     if (key === state.key) continue;
-    if (state.key !== null && state.status !== null) { state.status = null; lineChanged(node); }
+    if (state.key !== null && state.status !== null) { state.status = null; state.full = null; lineChanged(node); }
     state.key = key;
     clearTimeout(state.timer);
     if (values === null) { show(node, "Quote: priced when run, as a value is wired"); continue; }
@@ -1095,6 +1095,7 @@ function showStatus({ detail }) {
   const node = app.graph?.getNodeById?.(detail?.node);
   if (!node?.zerogenLine || typeof detail.text !== "string") return;
   node.zerogenLine.status = detail.text;
+  node.zerogenLine.full = typeof detail.full === "string" ? detail.full : null;
   lineChanged(node);
 }
 

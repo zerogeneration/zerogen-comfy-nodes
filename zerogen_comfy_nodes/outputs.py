@@ -93,6 +93,23 @@ def billing_text(billing: Any) -> str:
     return f"quote {usd(billing.quoted_micro_usd)}"
 
 
+def money_short(billing: Any, *, reused: bool) -> str:
+    """The run's money in a few words, for a status line; `billing_text` says it in full."""
+    if reused:
+        return "reused, no new charge"
+    if billing.mode == "test":
+        return "test"
+    if billing.mode == "byok":
+        return "provider key"
+    if billing.state == "charged":
+        return f"charged {usd(billing.charged_micro_usd)}"
+    if billing.state == "held":
+        return f"{usd(billing.held_micro_usd)} held"
+    if billing.state == "released":
+        return "nothing charged"
+    return f"quote {usd(billing.quoted_micro_usd)}"
+
+
 def decode_frames(blobs: list[bytes]) -> Any:
     """Image files as one ComfyUI `IMAGE` batch: a float32 array shaped [B, H, W, 3] from 0 to 1.
     A frame of another size is resized to the first frame's, since a batch has one size."""
