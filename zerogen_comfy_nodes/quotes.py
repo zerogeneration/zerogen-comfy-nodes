@@ -55,6 +55,7 @@ def values_from_json(body: dict[str, Any]) -> RunValues:
         resolution=text("resolution"),
         count=number("count", 1),
         duration_seconds=number("duration_seconds", 0),
+        size=text("size"),
         settings=text("settings"),
     )
 

@@ -475,8 +475,16 @@ def test_a_model_s_widgets_follow_its_schema(page: Any) -> None:
     page.wait_for_function(disabled, arg=[image, "aspect_ratio"])
     assert page.evaluate(disabled, [image, "resolution"])
     assert not page.evaluate(disabled, [image, "count"])
+    # Still 0 takes a size from a list, which its button picks from.
+    assert not page.evaluate(disabled, [image, "size"])
+    assert not page.evaluate(disabled, [image, "Pick size…"])
+    _press_button(page, image, "Pick size…", page.get_by_role("option", name="1424x800"))
+    page.get_by_role("option", name="1424x800").click()
+    assert _value(page, image, "size") == "1424x800"
     _set(page, image, model_id="stub/still-1/generate")
     page.wait_for_function(f"(a) => !({disabled})(a)", arg=[image, "aspect_ratio"])
+    assert page.evaluate(disabled, [image, "size"])
+    assert page.evaluate(disabled, [image, "Pick size…"])
 
 
 def test_load_asset_and_find_assets_return_a_stub_asset(page: Any) -> None:

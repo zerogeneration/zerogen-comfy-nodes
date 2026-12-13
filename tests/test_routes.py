@@ -179,6 +179,8 @@ def test_the_model_route_says_where_each_widget_goes(account: Account) -> None:
         assert still["fields"]["duration_seconds"] is None
         older = await body(await client.get("/zerogen/model?id=stub/still-0/generate"))
         assert older["fields"]["aspect_ratio"] is None and older["fields"]["resolution"] is None
+        assert older["fields"]["size"]["options"] == ["auto", "1024x1024", "1424x800", "800x1424"]
+        assert still["fields"]["size"] is None
         video = await body(await client.get("/zerogen/model?id=stub/motion-1/text-to-video"))
         assert video["fields"]["duration_seconds"]["path"] == "output.durationSeconds"
         bad = await client.get("/zerogen/model?id=nope")
@@ -228,7 +230,12 @@ def test_the_quote_line(account: Account, stub: StubApi) -> None:
             bad = await client.post("/zerogen/quote", json={**edit, "inputs": wrong})
             assert bad.status == 400 and (await body(bad))["error"]["code"] == "invalid_request"
         bad = await client.post("/zerogen/quote", json={**image, "aspect_ratio": "2:1"})
-        assert bad.status == 502 and (await body(bad))["error"]["code"] == "validation_failed"
+        assert bad.status == 400  # refused by the node, from the model's schema
+        assert (await body(bad))["error"]["param"] == "aspect_ratio"
+        unknown = {**image, "settings": '{"output": {"format": "tiff"}}'}
+        refused = await client.post("/zerogen/quote", json=unknown)
+        assert refused.status == 502  # a field the node doesn't own: the API's own refusal
+        assert (await body(refused))["error"]["code"] == "validation_failed"
         bad = await client.post("/zerogen/quote", json={**image, "settings": "{"})
         assert bad.status == 400 and (await body(bad))["error"]["code"] == "invalid_request"
         bad = await client.post("/zerogen/quote", json={**image, "capability": "speech"})

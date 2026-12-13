@@ -937,7 +937,7 @@ function fitRows(ctx, text, width, rows) {
 // The quote: what a run node's values would cost, asked 1.5 s after the last change. The server
 // caches quotes by the request's hash. A run node is one with a model picker and a settings value;
 // a value it doesn't have is left out.
-const QUOTE_VALUES = ["model_id", "prompt", "aspect_ratio", "resolution", "count", "duration_seconds", "settings"];
+const QUOTE_VALUES = ["model_id", "prompt", "aspect_ratio", "resolution", "count", "duration_seconds", "size", "settings"];
 const QUOTE_ROLES = ["source", "reference", "mask", "start_frame", "end_frame"];
 const QUOTE_DELAY_MS = 1500;
 const quoted = new Set();
@@ -1024,7 +1024,7 @@ function keepAssets({ detail }) {
 }
 
 // The common widgets a model may or may not take, as `fields.py` names them.
-const FIELD_WIDGETS = ["aspect_ratio", "resolution", "count", "duration_seconds"];
+const FIELD_WIDGETS = ["aspect_ratio", "resolution", "count", "duration_seconds", "size"];
 
 // Disables each common widget the node's model doesn't take, so its value isn't sent, and lists
 // the values the model takes in the others' tooltips. Unknown (no model yet, a wired model, not
@@ -1048,6 +1048,8 @@ function specTooltip(node, name) {
 }
 
 function applyFields(node, model) {
+  node.zerogenModel = model;
+  if (node.zerogenSizeButton) node.zerogenSizeButton.disabled = !model?.fields?.size?.options;
   for (const name of FIELD_WIDGETS) {
     const widget = node.widgets?.find((w) => w.name === name);
     if (!widget) continue;
@@ -1060,6 +1062,41 @@ function applyFields(node, model) {
       : widget.zerogenTooltip;
   }
   node.setDirtyCanvas?.(true, true);
+}
+
+// The size widget takes any size the model's schema allows. For a model that lists its sizes,
+// the button beside it picks one from that list.
+function addSizePicker(nodeType, nodeData) {
+  const inputs = { ...nodeData.input?.required, ...nodeData.input?.optional };
+  if (!inputs.size || !inputs.model_id?.[1]?.[PICKER]) return;
+  const created = nodeType.prototype.onNodeCreated;
+  nodeType.prototype.onNodeCreated = function () {
+    const result = created?.apply(this, arguments);
+    const widget = this.widgets?.find((w) => w.name === "size");
+    if (widget) {
+      this.zerogenSizeButton = addButtonAfter(this, widget, "Pick size…", () => openSizePicker(this, widget));
+      this.zerogenSizeButton.disabled = true;
+    }
+    return result;
+  };
+}
+
+function openSizePicker(node, widget) {
+  const model = node.zerogenModel;
+  const options = model?.fields?.size?.options;
+  if (!options) return;
+  open?.close();
+  const dialog = (open = modal(`Pick a size for ${model.id}`));
+  dialog.onClose.push(() => { open = null; });
+  const choose = (value) => {
+    widget.value = value;
+    widget.callback?.(value);
+    node.setDirtyCanvas?.(true, true);
+    dialog.close();
+  };
+  dialog.body.replaceChildren(h("div", { class: "zg-list", role: "listbox", "aria-label": "Sizes" },
+    ...options.map((value) => h("button", { class: `zg-item${value === widget.value ? " sel" : ""}`, role: "option", "aria-selected": value === widget.value ? "true" : "false", onclick: () => choose(value) },
+      h("b", {}, value === "auto" ? "auto (the model's default)" : value)))));
 }
 
 function refreshQuotes() {
@@ -1125,6 +1162,7 @@ app.registerExtension({
     if (nodeData.category?.startsWith("ZeroGen")) keepWidgetValuesInOrder(nodeType);
     addModelPickers(nodeType, nodeData);
     addLibraryPickers(nodeType, nodeData);
+    addSizePicker(nodeType, nodeData);
     addQuoteLine(nodeType, nodeData);
     addStatusLine(nodeType, nodeData); // after the quote, whose state it shows
   },

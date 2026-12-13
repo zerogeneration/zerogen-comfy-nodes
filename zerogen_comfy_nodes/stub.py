@@ -433,19 +433,20 @@ def _me(stub: StubApi, request: httpx.Request) -> httpx.Response:
 
 
 _RATIOS = ["1:1", "16:9", "9:16", "4:3", "3:4"]
+_SIZES = ["1024x1024", "1424x800", "800x1424"]
 
 
 def _schema(model: dict[str, Any]) -> dict[str, Any]:
     """A small request schema in the API's shape: the fields and roles each stub model takes.
     Its layouts follow real models': Still 1 takes its aspect ratio and resolution as
-    `parameters`, as Nano Banana 3 does; Still 0 only a size, as FLUX.2 Pro does; and the video
-    models take theirs as `output`, as Kling does."""
+    `parameters`, as Nano Banana 3 does; Still 0 only a size from a list, as Seedream 5.5 does;
+    and the video models take theirs as `output`, as Kling does."""
     capability, operation = model["capability"], model["operation"]
     output: dict[str, Any] = {}
     parameters: dict[str, Any] = {}
     if model["id"].startswith("stub/still-0/"):
         output |= {"count": {"enum": [1]}}
-        output |= {"size": {"type": "string", "pattern": "^(auto|[1-9][0-9]*x[1-9][0-9]*)$"}}
+        output |= {"size": {"enum": ["auto", *_SIZES]}}
     elif capability == "image":
         output |= {"count": {"type": "integer", "minimum": 1, "maximum": 4}}
         parameters |= {"aspect_ratio": {"enum": ["auto", *_RATIOS]}}
@@ -709,7 +710,8 @@ def _create_run(stub: StubApi, request: httpx.Request) -> Reply:
         ends=now + seconds,
         outcomes=outcomes[:count],
         aspect_ratio=(body.get("output") or {}).get("aspectRatio")
-        or (body.get("parameters") or {}).get("aspect_ratio"),
+        or (body.get("parameters") or {}).get("aspect_ratio")
+        or _ratio_of((body.get("output") or {}).get("size")),
         prompt=body.get("prompt"),
         folder_id=body.get("folderId"),
         settle_seconds=stub.settle_seconds,
@@ -717,6 +719,13 @@ def _create_run(stub: StubApi, request: httpx.Request) -> Reply:
     if key:
         stub._idempotent[(organization["id"], key)] = run_id
     return stub._reply(run_id, request, created=True)
+
+
+def _ratio_of(size: Any) -> str | None:
+    """A size such as 1424x800 as the ratio its placeholder is drawn in."""
+    if isinstance(size, str) and re.fullmatch(r"\d+x\d+", size):
+        return size.replace("x", ":")
+    return None
 
 
 def _admit(

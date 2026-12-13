@@ -107,6 +107,11 @@ def test_each_widget_goes_where_the_model_takes_it(
     assert last_body(stub)["size"] == (64, 36)
     execute(factory, tmp_path, replace(values, model_id="stub/still-0/generate"))
     assert "parameters" not in sent[1] and "output" not in sent[1]
+    # Still 0 takes a size from its list, and Still 1 none.
+    execute(factory, tmp_path, RunValues("stub/still-0/generate", "a", size="1424x800"))
+    assert sent[2]["output"] == {"size": "1424x800"} and last_body(stub)["size"] == (64, 36)
+    execute(factory, tmp_path, RunValues(STILL, "a", size="1424x800"))
+    assert "output" not in sent[3]
 
 
 @pytest.mark.usefixtures("live")

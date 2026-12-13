@@ -160,6 +160,236 @@
    "type": "object"
   }
  },
+ "bytedance/seedream-5.5/generate": {
+  "capability": "image",
+  "requestSchema": {
+   "$id": "https://api.zerogen.com/v1/models/bytedance/seedream-5.5/generate/request.json",
+   "$schema": "https://json-schema.org/draft/2020-12/schema",
+   "additionalProperties": false,
+   "properties": {
+    "folderId": {
+     "anyOf": [
+      {
+       "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "description": "A folder in that project to file the outputs in; null or omitted for Unfiled"
+    },
+    "inputs": {
+     "maxItems": 0,
+     "type": "array"
+    },
+    "labelIds": {
+     "description": "Active organization labels to add to every output as it lands",
+     "items": {
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "type": "string"
+     },
+     "maxItems": 100,
+     "type": "array"
+    },
+    "maxCostMicroUsd": {
+     "description": "Refuse to start when the quote exceeds this amount",
+     "maximum": 9007199254740991,
+     "minimum": 0,
+     "type": "integer"
+    },
+    "model": {
+     "const": "bytedance/seedream-5.5/generate"
+    },
+    "naming": {
+     "additionalProperties": false,
+     "properties": {
+      "presetId": {
+       "description": "A naming preset in the run's project",
+       "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+       "type": "string"
+      },
+      "values": {
+       "additionalProperties": {
+        "anyOf": [
+         {
+          "maxLength": 80,
+          "type": "string"
+         },
+         {
+          "maximum": 99999999,
+          "minimum": 0,
+          "type": "integer"
+         }
+        ]
+       },
+       "description": "Field values by field ID; fields left out take the preset's defaults",
+       "maxProperties": 12,
+       "propertyNames": {
+        "maxLength": 64,
+        "type": "string"
+       },
+       "type": "object"
+      }
+     },
+     "required": [
+      "presetId",
+      "values"
+     ],
+     "type": "object"
+    },
+    "output": {
+     "additionalProperties": false,
+     "anyOf": [
+      {
+       "not": {
+        "properties": {
+         "background": {
+          "const": "transparent"
+         }
+        },
+        "required": [
+         "background"
+        ]
+       }
+      },
+      {
+       "anyOf": [
+        {
+         "not": {
+          "required": [
+           "format"
+          ]
+         }
+        },
+        {
+         "properties": {
+          "format": {
+           "enum": [
+            "png"
+           ]
+          }
+         }
+        }
+       ]
+      }
+     ],
+     "properties": {
+      "background": {
+       "enum": [
+        "auto",
+        "transparent",
+        "opaque"
+       ]
+      },
+      "count": {
+       "enum": [
+        1,
+        2,
+        3,
+        4
+       ]
+      },
+      "format": {
+       "enum": [
+        "png",
+        "jpeg"
+       ]
+      },
+      "size": {
+       "enum": [
+        "auto",
+        "1024x1024",
+        "1152x864",
+        "864x1152",
+        "1424x800",
+        "800x1424",
+        "1248x832",
+        "832x1248",
+        "1568x672",
+        "1536x1536",
+        "1792x1344",
+        "1344x1792",
+        "2048x1152",
+        "1152x2048",
+        "1872x1248",
+        "1248x1872",
+        "2352x1008",
+        "2048x2048",
+        "2368x1776",
+        "1776x2368",
+        "2816x1584",
+        "1584x2816",
+        "2496x1664",
+        "1664x2496",
+        "3136x1344"
+       ]
+      }
+     },
+     "type": "object"
+    },
+    "parameters": {
+     "maxProperties": 0,
+     "type": "object"
+    },
+    "projectId": {
+     "description": "The project the outputs land in; the organization's default project when omitted, or the draft's with upscaleDraft. Test keys use their sandbox.",
+     "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+     "type": "string"
+    },
+    "prompt": {
+     "maxLength": 32000,
+     "minLength": 1,
+     "pattern": "\\S",
+     "type": "string"
+    },
+    "test": {
+     "additionalProperties": false,
+     "description": "Test keys only: rehearse each output's outcome; live keys are refused when it is present",
+     "properties": {
+      "delaySeconds": {
+       "description": "Seconds before each output ends, to rehearse polling and Prefer: wait",
+       "maximum": 60,
+       "minimum": 0,
+       "type": "integer"
+      },
+      "outputs": {
+       "description": "Each output's outcome, in order: succeeded, or the error code a live output can end with. Outputs left out succeed",
+       "items": {
+        "enum": [
+         "succeeded",
+         "provider_error",
+         "provider_timeout",
+         "content_moderation",
+         "input_rejected"
+        ],
+        "type": "string"
+       },
+       "maxItems": 4,
+       "minItems": 1,
+       "type": "array"
+      },
+      "reject": {
+       "description": "Create only: refuse with this live response and start nothing (402 insufficient_balance, 429 rate_limited with Retry-After, 400 model_unavailable)",
+       "enum": [
+        "insufficient_balance",
+        "rate_limited",
+        "model_unavailable"
+       ],
+       "type": "string"
+      }
+     },
+     "type": "object"
+    }
+   },
+   "required": [
+    "model",
+    "prompt"
+   ],
+   "title": "Seedream 5.5",
+   "type": "object"
+  }
+ },
  "google/nano-banana-3/generate": {
   "capability": "image",
   "requestSchema": {

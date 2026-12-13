@@ -56,9 +56,12 @@ settings).
   which the node uploads into the run's project (filed under your inputs
   folder), or ZeroGen assets from another ZeroGen node. Each frame of an
   `IMAGE` batch is one input.
-- **Common settings.** `aspect_ratio`, `resolution` and `count` can be typed
-  or wired; `auto` leaves a setting to the model. `settings` takes any other
-  request field as JSON, such as `{"parameters": {"steps": 4}}`.
+- **Common settings.** `aspect_ratio`, `resolution`, `count` and `size` can be
+  typed or wired; `auto` leaves a setting to the model. Each goes where the
+  model takes it, and a setting the model doesn't take is disabled and not
+  sent. `size` is a width and height such as `1024x1024`; for a model that
+  lists its sizes, Pick size… picks one. `settings` takes any other request
+  field as JSON, such as `{"parameters": {"steps": 4}}`.
 - **Re-rolls.** `take` counts up after each queue, so each queue makes a
   new take. The same take reuses its result, even after a restart.
   For models that take a seed, `take` is the seed.

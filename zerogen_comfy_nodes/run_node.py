@@ -56,6 +56,9 @@ class RunValues:
     count: int = 1
     duration_seconds: float = 0
     """0 leaves it to the model."""
+    size: str = ""
+    """Width and height, such as 1024x1024, or a size the model names; auto leaves it to the
+    model."""
     take: int = 0
     settings: str = ""
     project: str = ""
@@ -100,6 +103,8 @@ def chosen(values: RunValues) -> dict[str, Any]:
     if values.duration_seconds:
         seconds = values.duration_seconds
         picked["duration_seconds"] = int(seconds) if seconds == int(seconds) else seconds
+    if values.size.strip() not in AUTO:
+        picked["size"] = values.size.strip()
     return picked
 
 

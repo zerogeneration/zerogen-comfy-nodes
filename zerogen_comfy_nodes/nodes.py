@@ -188,6 +188,14 @@ class ZeroGenImage(io.ComfyNode):
                 ),
                 *_destination("SH010/stills"),
                 _mode(),
+                # Last and optional, so a workflow or API prompt saved before it still loads
+                # with its values on their widgets.
+                io.String.Input(
+                    "size",
+                    default="auto",
+                    optional=True,
+                    tooltip="Width and height, such as 1024x1024; auto leaves it to the model.",
+                ),
             ],
             outputs=[
                 io.Image.Output("images"),
@@ -226,6 +234,7 @@ class ZeroGenImage(io.ComfyNode):
             aspect_ratio=inputs["aspect_ratio"],
             resolution=inputs["resolution"],
             count=inputs["count"],
+            size=inputs.get("size", "auto"),
             take=inputs[TAKE],
             settings=inputs["settings"],
             project=inputs["project"],
