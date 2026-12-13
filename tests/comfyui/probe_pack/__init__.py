@@ -155,8 +155,7 @@ class ZeroGenKeyedNode(io.ComfyNode):
 
 
 class ZeroGenWorkflowProbe(io.ComfyNode):
-    """The prompt's UI workflow as Save to Library would record it, named from this ComfyUI's
-    own node definitions."""
+    """The prompt's UI workflow as Save to Library would record it, named by the frontend."""
 
     @classmethod
     def define_schema(cls) -> io.Schema:
@@ -173,9 +172,7 @@ class ZeroGenWorkflowProbe(io.ComfyNode):
     @classmethod
     def execute(cls, nonce: int) -> io.NodeOutput:
         workflow = (cls.hidden.extra_pnginfo or {}).get("workflow")
-        named, left_out = _pack_module("provenance").named_workflow(
-            workflow, _host().node_definition
-        )
+        named, left_out = _pack_module("provenance").named_workflow(workflow)
         report = {"workflow": named, "left_out": left_out}
         return io.NodeOutput(ui={"zerogen_workflow": [report]})
 

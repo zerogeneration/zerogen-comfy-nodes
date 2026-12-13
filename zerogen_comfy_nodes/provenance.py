@@ -10,11 +10,11 @@ asset. The pack builds it from what ComfyUI hands the node:
   ComfyUI's cache could name the wrong asset, and a wrong lineage is worse than none.
 - **Models:** the local model files upstream, such as checkpoints and LoRAs, by file name.
 - **Prompt:** the text of the node wired into an upstream sampler's `positive`.
-- **Workflow:** the UI workflow, with credentials scrubbed. Its settings are named from the
-  names the frontend saves beside each node's values, checked against ComfyUI's definitions
-  (`named_workflow`); the workflow is left out when any can't be (including every workflow
-  from a frontend before ComfyUI 0.33.2, which saves no names), when it's too large, or when
-  ComfyUI runs with `--disable-metadata`.
+- **Workflow:** the UI workflow, with credentials scrubbed. Its settings are named by the names
+  the frontend saves beside each node's values, as they are (`named_workflow`); the workflow is
+  left out when a node's values have no names (including every workflow from a frontend before
+  ComfyUI 0.33.2, which saves none), when it's too large, or when ComfyUI runs with
+  `--disable-metadata`.
 
 Everything here is untrusted text from the graph, bounded to the API's limits.
 """
@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
@@ -74,7 +74,6 @@ def declaration(
     prompt_id: str | None,
     comfyui_version: str | None,
     keep_workflow: bool,
-    definition: Definition,
     now: datetime | None = None,
 ) -> Declaration:
     """The declaration for media saved by node `node_id` of the API-format prompt `graph`, from
@@ -109,7 +108,7 @@ def declaration(
     moment = now or datetime.now(timezone.utc)
     body["occurredAt"] = moment.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
     if isinstance(workflow, dict) and keep_workflow:
-        scrubbed, left_out = named_workflow(workflow, definition)
+        scrubbed, left_out = named_workflow(workflow)
         size = len(json.dumps(scrubbed, separators=(",", ":")).encode("utf-8"))
         if left_out is not None:
             notes.append(left_out)
@@ -185,9 +184,6 @@ def scrub(value: Any) -> Any:
     }
 
 
-Definition = Callable[[str], "Mapping[str, Any] | None"]
-"""A node type's `INPUT_TYPES()`, or None for a type ComfyUI doesn't define."""
-
 OUTDATED = "workflow not saved: update ComfyUI to 0.33.2 or later to save it with the image"
 """When no node carries `widgets_values_named`: frontends before 1.49 (ComfyUI 0.33.2) save
 settings by position only, and the pack doesn't guess names from positions."""
@@ -202,15 +198,15 @@ SLOTS = re.compile(r"(control_after_generate|control_filter_list)(#\d+)?|upload"
 the upload button."""
 
 
-def named_workflow(workflow: Mapping[str, Any], definition: Definition) -> tuple[Any, str | None]:
+def named_workflow(workflow: Mapping[str, Any]) -> tuple[Any, str | None]:
     """The UI workflow with credentials scrubbed, or None and why it's left out.
 
-    Each node's settings are named from the names the frontend saves beside them
-    (`widgets_values_named`), each checked against ComfyUI's definitions: a regular node's
-    against its type's, a subgraph's through the nodes its inputs feed (`definitions.subgraphs`),
-    and a primitive's through the setting it's wired to. A setting named like a credential is
-    blanked in both copies, note text is blanked, and the workflow is left out when a node with
-    text in its values has no names, or a name ComfyUI doesn't define."""
+    Each node's settings are named by the names the frontend saves beside them
+    (`widgets_values_named`), trusted as they are, including ones ComfyUI's definitions don't
+    declare. A setting named like a credential is blanked in both copies, also when it feeds
+    one (a subgraph's input, or a primitive's value, through Reroutes); note text is blanked.
+    The workflow is left out when a node with text in its values has no names, or names that
+    don't match its values."""
     copy = json.loads(json.dumps(workflow))
     subgraphs = {
         str(g.get("id")): g
@@ -233,7 +229,7 @@ def named_workflow(workflow: Mapping[str, Any], definition: Definition) -> tuple
             continue  # nothing to leak, such as a preview's or an empty field's
         if not isinstance(named, dict) and not isinstance(values, dict):
             return None, (OUTDATED if not named_any else _unnamed(kind))
-        settings = name_settings(node, graph, subgraphs, definition)
+        settings = name_settings(node, graph, subgraphs)
         if settings is None:
             return None, _unnamed(kind)
         for index, (key, names) in enumerate(settings):
@@ -247,36 +243,32 @@ def name_settings(
     node: Mapping[str, Any],
     graph: Mapping[str, Any],
     subgraphs: Mapping[str, Mapping[str, Any]],
-    definition: Definition,
 ) -> list[tuple[str, list[str]]] | None:
-    """Each of a UI node's saved values as the frontend's name for it and the definition settings
-    that name stands for, in saved order; None when a name isn't ComfyUI's, or the names don't
-    match the positional values one for one."""
+    """Each of a UI node's saved values as the frontend's name for it and the names of the
+    settings it feeds, in saved order; None when the names don't match the positional values
+    one for one, or a seed control holds something else."""
     values, named = node.get("widgets_values"), node.get("widgets_values_named")
     if isinstance(values, dict):
         named = values  # an older custom node's own named values
     elif not isinstance(named, dict) or list(named.values()) != (values or []):
         return None
     kind = str(node.get("type"))
-    types = definition(kind)
     settings: list[tuple[str, list[str]]] = []
     for key, value in named.items():
         slot = SLOTS.fullmatch(key)
-        if slot and slot.group(1) == "control_after_generate":
-            names: list[str] | None = [] if value in CONTROL_VALUES else None
-        elif slot:
-            names = []
+        if slot and slot.group(1) == "control_after_generate" and value not in CONTROL_VALUES:
+            return None
+        if slot:
+            names: list[str] = []
         elif kind in subgraphs:
             inner = subgraphs[kind]
             port = next((i for i in inner.get("inputs") or [] if i.get("name") == key), None)
-            names = _feeds(inner, (port or {}).get("linkIds"), subgraphs, definition)
+            names = _feeds(inner, (port or {}).get("linkIds"), subgraphs)
         elif kind == PRIMITIVE:
             outputs = node.get("outputs") or [{}]
-            names = _feeds(graph, outputs[0].get("links"), subgraphs, definition)
+            names = _feeds(graph, outputs[0].get("links"), subgraphs)
         else:
-            names = [key] if types and _spec_at(types, key) is not None else None
-        if names is None:
-            return None
+            names = []
         settings.append((key, names))
     return settings
 
@@ -285,13 +277,12 @@ def _feeds(
     graph: Mapping[str, Any],
     link_ids: Any,
     subgraphs: Mapping[str, Mapping[str, Any]],
-    definition: Definition,
     depth: int = 0,
-) -> list[str] | None:
-    """The definition inputs that links in `graph` end at, through Reroutes and subgraphs; None
-    if any ends at an input ComfyUI doesn't define."""
+) -> list[str]:
+    """The names of the settings and inputs that links in `graph` end at, through Reroutes and
+    subgraphs."""
     if not link_ids or depth > 16:
-        return None
+        return []
     links = _links(graph)
     nodes = {n.get("id"): n for n in graph.get("nodes") or [] if isinstance(n, dict)}
     found: list[str] = []
@@ -300,26 +291,21 @@ def _feeds(
         node = nodes.get(target)
         inputs = (node or {}).get("inputs") or []
         if node is None or not isinstance(slot, int) or not 0 <= slot < len(inputs):
-            return None
+            continue
         kind = str(node.get("type"))
         if kind == REROUTE:
             outputs = node.get("outputs") or [{}]
-            names = _feeds(graph, outputs[0].get("links"), subgraphs, definition, depth + 1)
+            found += _feeds(graph, outputs[0].get("links"), subgraphs, depth + 1)
         elif kind in subgraphs:
             inner = subgraphs[kind]
             name = inputs[slot].get("name")
             port = next((i for i in inner.get("inputs") or [] if i.get("name") == name), None)
-            port_links = (port or {}).get("linkIds")
-            names = _feeds(inner, port_links, subgraphs, definition, depth + 1)
+            found += _feeds(inner, (port or {}).get("linkIds"), subgraphs, depth + 1)
         else:
             # A setting, or an input socket, such as a preview's, that the value also goes to.
             setting = (inputs[slot].get("widget") or {}).get("name") or inputs[slot].get("name")
-            types = definition(kind)
-            found_spec = types and setting and _spec_at(types, setting) is not None
-            names = [setting] if found_spec else None
-        if names is None:
-            return None
-        found += names
+            if isinstance(setting, str) and setting:
+                found.append(setting)
     return found
 
 
@@ -333,25 +319,6 @@ def _links(graph: Mapping[str, Any]) -> dict[Any, tuple[Any, Any]]:
         elif isinstance(link, list) and len(link) >= 5:
             links[link[0]] = (link[3], link[4])
     return links
-
-
-def _spec_at(types: Mapping[str, Any], path: str) -> Any:
-    """The definition of a setting, where a dotted name is one of a dynamic combo's options'
-    settings (`model.seed`); None when ComfyUI doesn't define it."""
-    head, _, rest = path.partition(".")
-    for group in ("required", "optional"):
-        spec = (types.get(group) or {}).get(head)
-        if spec is None:
-            continue
-        if not rest:
-            return spec
-        options = spec[1].get("options") if len(spec) > 1 and isinstance(spec[1], Mapping) else []
-        for option in options if isinstance(options, list) else []:
-            if isinstance(option, Mapping):
-                found = _spec_at(option.get("inputs") or {}, rest)
-                if found is not None:
-                    return found
-    return None
 
 
 def _unnamed(kind: str) -> str:

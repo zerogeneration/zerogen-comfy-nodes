@@ -173,7 +173,6 @@ def declare(**overrides: Any) -> Declaration:
         "prompt_id": "prompt-1",
         "comfyui_version": "0.47.3",
         "keep_workflow": True,
-        "definition": lambda kind: None,
         "now": NOW,
     }
     return declaration(**(values | overrides))
@@ -203,39 +202,6 @@ def test_sources_stop_at_the_api_s_limit() -> None:
     declared = declare(sources=many + many[:3])
     assert len(declared.body["sources"]) == 32
     assert declared.notes == ["declared the first 32 of 41 sources"]
-
-
-# ComfyUI's definitions, as INPUT_TYPES() gives them, for the workflows below.
-DEFINITIONS: dict[str, Any] = {
-    "KSampler": {
-        "required": {
-            "model": ("MODEL",),
-            "seed": ("INT", {"control_after_generate": True}),
-            "steps": ("INT", {}),
-            "sampler_name": (["euler", "dpmpp_2m"],),
-        },
-        "optional": {"denoise": ("FLOAT", {})},
-    },
-    "LoadImage": {"required": {"image": (["plate.png"], {"image_upload": True})}},
-    "PreviewAny": {"required": {"source": ("*", {})}},
-    "LLMNode": {"required": {"prompt": ("STRING", {"multiline": True}), "api_key": ("STRING",)}},
-    "SaveVideo": {
-        "required": {
-            "video": ("VIDEO",),
-            "filename_prefix": ("STRING", {}),
-            "format": (
-                "COMFY_DYNAMICCOMBO_V3",
-                {
-                    "options": [
-                        {"key": "auto", "inputs": {"required": {}}},
-                        {"key": "mp4", "inputs": {"required": {"crf": ("INT", {})}}},
-                    ]
-                },
-            ),
-        }
-    },
-}
-NAMED = DEFINITIONS.get
 
 
 def node(id: int, kind: str, links: dict[str, Any] | None = None, **named: Any) -> dict[str, Any]:
@@ -269,7 +235,7 @@ def test_each_setting_is_named_from_the_frontend_s_names() -> None:
         node(5, "Note", text="call me on 555 0100"),
         {"id": 6, "type": "PreviewAny", "widgets_values": [None, None, False]},  # no text to name
     )
-    declared = declare(workflow=saved, definition=NAMED).body["workflow"]
+    declared = declare(workflow=saved).body["workflow"]
     nodes = declared["nodes"]
     assert nodes[0]["widgets_values"] == [42, "randomize", 20, "euler", 1.0]
     assert nodes[1]["widgets_values_named"] == {"image": "plate.png", "upload": "image"}
@@ -282,11 +248,11 @@ def test_each_setting_is_named_from_the_frontend_s_names() -> None:
 
 def test_a_workflow_from_an_older_frontend_is_left_out_with_how_to_keep_it() -> None:
     saved = {"nodes": [{"id": 1, "type": "LLMNode", "widgets_values": ["fog", "my-secret"]}]}
-    left_out = declare(workflow=saved, definition=NAMED)
+    left_out = declare(workflow=saved)
     assert "workflow" not in left_out.body
     assert left_out.notes == [OUTDATED]
     assert "0.33.2" in OUTDATED
-    assert left_out.body == declare(definition=NAMED).body  # the rest of the record is the same
+    assert left_out.body == declare().body  # the rest of the record is the same
 
 
 def test_a_subgraph_s_values_are_named_by_the_settings_inside_it() -> None:
@@ -324,7 +290,7 @@ def test_a_subgraph_s_values_are_named_by_the_settings_inside_it() -> None:
     saved = workflow(
         node(1, "sg-1", text="a harbour", key="my-secret"), definitions={"subgraphs": [inner]}
     )
-    declared = declare(workflow=saved, definition=NAMED).body["workflow"]
+    declared = declare(workflow=saved).body["workflow"]
     instance = declared["nodes"][0]
     # "key" isn't a credential's name, but the setting it feeds inside is.
     assert instance["widgets_values"] == ["a harbour", ""]
@@ -350,28 +316,44 @@ def test_a_primitive_is_named_by_the_setting_it_feeds() -> None:
         node(3, "LLMNode", llm, prompt="fog", api_key="my-secret"),
         links=[[7, 1, 0, 2, 0, "STRING"], [8, 2, 0, 3, 1, "STRING"]],
     )
-    nodes = declare(workflow=saved, definition=NAMED).body["workflow"]["nodes"]
+    nodes = declare(workflow=saved).body["workflow"]["nodes"]
     assert nodes[0]["widgets_values"] == ["", "fixed"]
     assert nodes[0]["widgets_values_named"] == {"value": "", "control_after_generate": "fixed"}
     assert nodes[2]["widgets_values"] == ["fog", ""]
 
 
 @pytest.mark.parametrize(
+    "kept",
+    [
+        node(1, "KSampler", seed=1, steps=20, scheduler="normal"),
+        node(1, "CustomCombo", choice="moody", option1="moody", option2="bright"),
+        node(1, "SaveVideo", filename_prefix="v", format="mp4", **{"format.gif": 1}),
+        node(1, "SomePackNode", style="moody"),  # not installed here
+        node(1, "PrimitiveNode", value="fog"),  # wired to nothing
+        node(1, "sg-9", text="fog"),  # a subgraph the workflow doesn't define
+    ],
+)
+def test_a_name_comfyui_doesn_t_declare_is_kept_as_the_frontend_saved_it(
+    kept: dict[str, Any],
+) -> None:
+    declared = declare(workflow=workflow(kept, node(2, "Note", text="hi")))
+    assert declared.notes == []
+    (saved, _) = declared.body["workflow"]["nodes"]
+    assert saved["widgets_values_named"] == kept["widgets_values_named"]
+    assert saved["widgets_values"] == kept["widgets_values"]
+
+
+@pytest.mark.parametrize(
     ("bad", "kind"),
     [
-        (node(1, "KSampler", seed=1, steps=20, scheduler="normal"), "KSampler"),  # not its setting
         (node(1, "KSampler", seed=1, control_after_generate="sk-live"), "KSampler"),
-        (node(1, "SaveVideo", filename_prefix="v", format="mp4", **{"format.gif": 1}), "SaveVideo"),
-        (node(1, "SomePackNode", style="moody"), "SomePackNode"),  # no definition
-        (node(1, "PrimitiveNode", value="fog"), "PrimitiveNode"),  # wired to nothing
-        (node(1, "sg-9", text="fog"), "sg-9"),  # a subgraph it doesn't define
         (node(1, "LLMNode", prompt="fog") | {"widgets_values": ["other"]}, "LLMNode"),
     ],
 )
-def test_a_name_comfyui_doesn_t_define_leaves_the_workflow_out(
+def test_names_that_don_t_match_the_values_leave_the_workflow_out(
     bad: dict[str, Any], kind: str
 ) -> None:
-    left_out = declare(workflow=workflow(bad, node(2, "Note", text="hi")), definition=NAMED)
+    left_out = declare(workflow=workflow(bad, node(2, "Note", text="hi")))
     assert "workflow" not in left_out.body
     assert left_out.notes == [f"workflow left out: couldn't name the settings of {kind}"]
 
@@ -381,7 +363,7 @@ def test_one_unnamed_node_among_named_ones_is_a_mismatch_not_an_old_frontend() -
         node(1, "LLMNode", prompt="fog", api_key=""),
         {"id": 2, "type": "SomePackNode", "mode": 4, "widgets_values": ["moody"]},  # not installed
     )
-    left_out = declare(workflow=saved, definition=NAMED)
+    left_out = declare(workflow=saved)
     assert left_out.notes == ["workflow left out: couldn't name the settings of SomePackNode"]
 
 

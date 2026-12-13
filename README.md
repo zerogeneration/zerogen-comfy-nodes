@@ -116,13 +116,12 @@ the project already has is reused rather than sent again.
   the pack, the local model files upstream (such as checkpoints and LoRAs),
   the prompt, the workflow, and the Library assets it came from. Load Asset
   nodes upstream count on their own; wire a run node's or Find Assets'
-  assets into `sources`. The workflow's settings are named from the names
-  ComfyUI's frontend saves beside them, each checked against ComfyUI's own
-  node definitions; any named like a key or password is blanked, text shaped
-  like a known key is removed, and note text is blanked. When a setting's
-  name isn't one ComfyUI defines, the workflow is left out and the node says
-  so; the rest of the record still goes. `--disable-metadata` leaves it out
-  too.
+  assets into `sources`. The workflow's settings are named by the names
+  ComfyUI's frontend saves beside them, including those of widgets a node
+  adds in the frontend; any named like a key or password is blanked, text
+  shaped like a known key is removed, and note text is blanked. When a node's
+  values have no names, the workflow is left out and the node says so; the
+  rest of the record still goes. `--disable-metadata` leaves it out too.
 - **Workflows need ComfyUI 0.33.2 or later.** Older frontends save settings
   without names, so on them the image is saved without its workflow and the
   node says to update ComfyUI. Everything else works from 0.18.1.

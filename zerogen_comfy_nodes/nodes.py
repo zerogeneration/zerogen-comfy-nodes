@@ -8,7 +8,6 @@ from `comfy_execution.graph_utils`, an internal the V3 API doesn't export and CI
 from __future__ import annotations
 
 import asyncio
-import functools
 from collections.abc import Sequence
 from typing import Any
 
@@ -660,7 +659,7 @@ class ZeroGenSaveToLibrary(io.ComfyNode):
         sources: Any = None,
     ) -> io.NodeOutput:
         extra = cls.hidden.extra_pnginfo
-        declared = await asyncio.to_thread(  # node definitions may list model folders
+        declared = await asyncio.to_thread(  # a large workflow takes a while to scrub
             declaration,
             graph=cls.hidden.prompt,
             node_id=cls.hidden.unique_id,
@@ -669,7 +668,6 @@ class ZeroGenSaveToLibrary(io.ComfyNode):
             prompt_id=host.running_prompt_id(),
             comfyui_version=host.comfyui_version(),
             keep_workflow=not host.metadata_disabled(),
-            definition=functools.cache(host.node_definition),
         )
         values = SaveValues(project, folder, filename_prefix, labels, favorite)
         async with host.node_session(cls.hidden.unique_id) as session:

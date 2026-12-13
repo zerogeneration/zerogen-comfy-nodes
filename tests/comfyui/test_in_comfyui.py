@@ -540,7 +540,7 @@ def test_saved_media_lands_in_the_library_organized(comfy: Comfy) -> None:
     assert len(stills) == 2  # the same frames, reused
 
 
-def test_a_workflow_is_named_from_this_comfyui_s_definitions(comfy: Comfy) -> None:
+def test_a_workflow_keeps_the_frontend_s_names(comfy: Comfy) -> None:
     noa = _new_user(comfy, "noa")
 
     calls = iter(range(1, 100))
@@ -580,10 +580,11 @@ def test_a_workflow_is_named_from_this_comfyui_s_definitions(comfy: Comfy) -> No
     assert nodes[3]["widgets_values"] == ["fog, [removed by ZeroGen]", ""]
     assert nodes[3]["widgets_values_named"]["api_key"] == ""
     assert nodes[4]["widgets_values"] == [""]
-    unknown = recorded(node("KSampler", seed=5, sampler="euler"))
-    assert unknown == {
-        "workflow": None,
-        "left_out": "workflow left out: couldn't name the settings of KSampler",
+    undeclared = recorded(node("KSampler", seed=5, sampler="euler"))
+    assert undeclared["left_out"] is None
+    assert undeclared["workflow"]["nodes"][0]["widgets_values_named"] == {
+        "seed": 5,
+        "sampler": "euler",
     }
     positional = recorded({"type": "ZeroGenTest_Keyed", "widgets_values": ["fog", "secret"]})
     assert positional["workflow"] is None and "update ComfyUI to 0.33.2" in positional["left_out"]

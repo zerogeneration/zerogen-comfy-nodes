@@ -28,7 +28,6 @@ from typing import Any
 
 import comfy.model_management as model_management
 import folder_paths
-import nodes
 from aiohttp import web
 from comfy.cli_args import args
 from comfy_execution.utils import get_executing_context
@@ -206,18 +205,6 @@ def comfyui_version() -> str | None:
     except ImportError:
         return None
     return str(__version__)
-
-
-def node_definition(kind: str) -> dict[str, Any] | None:
-    """A node type's `INPUT_TYPES()`, which names the settings a workflow saves by position; None
-    for a type this ComfyUI doesn't define, or can't list."""
-    node_class = nodes.NODE_CLASS_MAPPINGS.get(kind)
-    if node_class is None:
-        return None
-    try:
-        return node_class.INPUT_TYPES()
-    except Exception:  # a node's own listing failed; its settings stay unnamed
-        return None
 
 
 def metadata_disabled() -> bool:

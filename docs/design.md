@@ -677,6 +677,16 @@ definitions by position was dropped. The pack's minimum stays ComfyUI
 0.18.1: on an older frontend the file is saved and declared without its
 workflow, and the node says to update ComfyUI.
 
+**Update, 2026-12-13: the frontend's names are trusted.** Checking names
+against the definitions left out workflows whose nodes add widgets in the
+frontend, such as CustomCombo's `option1` and custom packs' frontend-only
+widgets. The pack now keeps the frontend's names as they are and no longer
+reads ComfyUI's definitions. The protection is the scrubber (#18): it removes
+keys from every string whatever the setting's name, and a credential-named
+setting, or one feeding a credential-named input through a subgraph, a
+primitive or Reroutes, is still blanked. A node whose values have no names,
+or names that don't match its values, still leaves the workflow out.
+
 ## 5. Execution model
 
 ### Blocking, async and the queue
