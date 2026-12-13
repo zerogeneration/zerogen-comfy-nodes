@@ -1042,11 +1042,16 @@ function refreshFields(node) {
     .catch(() => { if (state.fieldsKey === key) applyFields(node, null); });
 }
 
+function specTooltip(node, name) {
+  const input = node.constructor?.nodeData?.input;
+  return (input?.required?.[name] ?? input?.optional?.[name])?.[1]?.tooltip;
+}
+
 function applyFields(node, model) {
   for (const name of FIELD_WIDGETS) {
     const widget = node.widgets?.find((w) => w.name === name);
     if (!widget) continue;
-    if (!("zerogenTooltip" in widget)) widget.zerogenTooltip = widget.tooltip;
+    if (!("zerogenTooltip" in widget)) widget.zerogenTooltip = widget.tooltip ?? specTooltip(node, name);
     const field = model?.fields?.[name];
     widget.disabled = model != null && !field;
     widget.tooltip = !model ? widget.zerogenTooltip
