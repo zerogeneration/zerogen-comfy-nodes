@@ -183,14 +183,23 @@ def test_the_quote_line(account: Account, stub: StubApi) -> None:
         assert capped["text"] == "Quote $0.08, over the $0.05 cap" and capped["over_cap"]
         assert capped["cap_micro_usd"] == 50_000
         assert stub.calls.count(("POST", "/v1/runs/quote")) == 1  # the same request, cached
-        connected = await body(
-            await client.post("/zerogen/quote", json={**image, "connected": True})
-        )
-        assert connected["text"] == "From $0.04"
-        edit = {**image, "model_id": "stub/still-1/edit", "connected": True}
+        local = await body(await client.post("/zerogen/quote", json={**image, "pending": "upload"}))
+        assert local["text"] == "From $0.04" and local["partial"] is True
+        edit = {**image, "model_id": "stub/still-1/edit", "pending": "upload"}
         assert (await body(await client.post("/zerogen/quote", json=edit)))["text"] == (
             "Priced when run: its inputs aren't uploaded yet"
         )
+        # Another node's assets: priced by ID once known, else said to wait for that node.
+        waiting = {**edit, "pending": "run"}
+        assert (await body(await client.post("/zerogen/quote", json=waiting)))["text"] == (
+            "Priced when run: an input node hasn't run yet"
+        )
+        known = {**edit, "pending": None, "inputs": {"source": ["asset_made"]}}
+        priced = await body(await client.post("/zerogen/quote", json=known))
+        assert priced["text"] == "Quote $0.04" and priced["partial"] is False  # edit needs one
+        for wrong in ({"source": "asset_made"}, {"source": ["no spaces"]}, ["asset_made"]):
+            bad = await client.post("/zerogen/quote", json={**edit, "inputs": wrong})
+            assert bad.status == 400 and (await body(bad))["error"]["code"] == "invalid_request"
         bad = await client.post("/zerogen/quote", json={**image, "aspect_ratio": "2:1"})
         assert bad.status == 502 and (await body(bad))["error"]["code"] == "validation_failed"
         bad = await client.post("/zerogen/quote", json={**image, "settings": "{"})
@@ -252,16 +261,14 @@ def test_a_quote_read_with_a_credential_since_replaced_isn_t_kept(
             await gate.wait()  # the quote was read with the test key; it lands after the switch
 
         monkeypatch.setattr(account.factory, "session", slow)
-        old = asyncio.ensure_future(
-            quotes.quote("default", "image", values, DEFAULTS, connected=False)
-        )
+        old = asyncio.ensure_future(quotes.quote("default", "image", values, DEFAULTS))
         await asyncio.sleep(0.05)
         monkeypatch.setattr(account.factory, "session", session)
         await account.store_key("default", LIVE_KEY)
         quotes.forget("default")  # as Account.on_change does
         gate.set()
         assert (await old)["text"] == "Test: no charge"
-        fresh = await quotes.quote("default", "image", values, DEFAULTS, connected=False)
+        fresh = await quotes.quote("default", "image", values, DEFAULTS)
         assert fresh["text"] == "Quote $0.04"
 
     asyncio.run(scenario())

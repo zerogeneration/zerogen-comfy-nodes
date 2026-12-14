@@ -22,7 +22,7 @@ from .clients import NotSignedIn
 from .credentials import UnknownUser
 from .library import LibraryPickers
 from .models import CAPABILITIES, ModelCatalog
-from .quotes import QuoteBook, values_from_json
+from .quotes import QuoteBook, inputs_from_json, values_from_json
 from .settings import CAPABILITIES as RUN_CAPABILITIES
 from .settings import DEFAULTS, InvalidSettings, SettingsStore
 
@@ -170,8 +170,10 @@ def add_routes(routes: web.RouteTableDef, context: RouteContext) -> None:
             )
         values = values_from_json(body)
         settings = await asyncio.to_thread(context.settings.load, user)
-        connected = body.get("connected") is True
-        line = await context.quotes.quote(user, capability, values, settings, connected=connected)
+        inputs, pending = inputs_from_json(body)
+        line = await context.quotes.quote(
+            user, capability, values, settings, inputs=inputs, pending=pending
+        )
         return web.json_response(line)
 
     @routes.post("/zerogen/signin/start")

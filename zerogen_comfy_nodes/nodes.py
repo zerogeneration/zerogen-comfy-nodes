@@ -4,6 +4,7 @@ ComfyUI's values into `RunValues` and the results into ComfyUI's types.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
 import torch
@@ -12,12 +13,22 @@ from comfy_api.latest import io, ui
 from . import host
 from .library import FOLDER_PICKER, PROJECT_PICKER
 from .models import PICKER
+from .outputs import AssetRef
 from .run_node import MAX_COUNT, RunValues, check_values, run_image
 
 Asset = io.Custom("ZEROGEN_ASSET")
 """A tuple of `outputs.AssetRef`: a run's outputs, or assets from the Library."""
 
 MAX_TAKE = 2**31 - 1
+
+ASSETS_UI = "zerogen_assets"
+"""The node's output assets by ID, in its executed message, so the front end can price a node they
+feed before it runs."""
+
+
+def with_assets(preview: Any, assets: Sequence[AssetRef]) -> dict[str, Any]:
+    """`preview`'s UI output with the IDs of `assets`."""
+    return {**preview.as_dict(), ASSETS_UI: [ref.id for ref in assets]}
 
 
 def _role(widget: io.Input, tooltip: str) -> io.MultiType.Input:
@@ -169,7 +180,10 @@ class ZeroGenImage(io.ComfyNode):
             session.progress.end(f"ZeroGen: {result.info}")
         images = torch.from_numpy(result.frames)
         return io.NodeOutput(
-            images, result.assets, result.info, ui=ui.PreviewImage(images, cls=cls)
+            images,
+            result.assets,
+            result.info,
+            ui=with_assets(ui.PreviewImage(images, cls=cls), result.assets),
         )
 
 

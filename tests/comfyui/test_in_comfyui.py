@@ -355,6 +355,8 @@ def test_an_image_run_and_an_edit_of_it(comfy: Comfy) -> None:
     first, edit = done["outputs"]["1"], done["outputs"]["3"]
     assert len(first["images"]) == 2 and first["images"][0]["type"] == "temp"
     assert len(edit["images"]) == 1
+    # The IDs the front end quotes a node they feed with.
+    assert len(first["zerogen_assets"]) == 2 and len(edit["zerogen_assets"]) == 1
     refused = _run(comfy, iris, {"1": _image("stub/still-1/edit", "no source")})
     assert refused["status"]["status_str"] == "error"
     assert "stub/still-1/edit needs inputs" in str(refused["status"]["messages"])

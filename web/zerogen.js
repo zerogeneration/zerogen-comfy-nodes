@@ -648,8 +648,46 @@ function quoteValues(node) {
     if (wired) return null; // a wired value is known only when the node runs
     if (widget) values[name] = widget.value;
   }
-  values.connected = QUOTE_ROLES.some((role) => node.inputs?.some((input) => input.name === role && input.link != null));
+  Object.assign(values, quoteInputs(node));
   return values;
+}
+
+// The linked inputs a quote can price: Library assets from another pack node, by the IDs it last
+// output. Local media (IMAGE, VIDEO, AUDIO, MASK) is uploaded only when the node runs, and a node
+// that hasn't run has no IDs yet; `pending` says which, local media first.
+const ASSET_TYPE = "ZEROGEN_ASSET";
+const lastAssets = new Map(); // node ID: the asset IDs from its last executed message (nodes.ASSETS_UI)
+
+function quoteInputs(node) {
+  const inputs = {};
+  let pending = null;
+  for (const role of QUOTE_ROLES) {
+    const slot = node.inputs?.find((input) => input.name === role);
+    if (slot?.link == null) continue;
+    const link = sourceLink(node.graph ?? app.graph, slot.link);
+    if (link?.type !== ASSET_TYPE) { pending = "upload"; continue; }
+    const ids = lastAssets.get(String(link.origin_id));
+    if (ids?.length) inputs[role] = ids;
+    else pending ??= "run";
+  }
+  return { inputs, pending };
+}
+
+// The link into a socket, followed back through any Reroute nodes to the node it comes from.
+function sourceLink(graph, id) {
+  let link = graph?.getLink?.(id) ?? graph?.links?.get?.(id) ?? graph?.links?.[id];
+  for (let hops = 0; link && hops < 16; hops += 1) {
+    const origin = graph.getNodeById(link.origin_id);
+    const next = origin?.type === "Reroute" ? origin.inputs?.[0]?.link : null;
+    if (next == null) return link;
+    link = graph.getLink?.(next) ?? graph.links?.get?.(next) ?? graph.links?.[next];
+  }
+  return link;
+}
+
+function keepAssets({ detail }) {
+  const ids = detail?.output?.zerogen_assets;
+  if (Array.isArray(ids)) lastAssets.set(String(detail.display_node ?? detail.node), ids.filter((id) => typeof id === "string"));
 }
 
 function refreshQuotes() {
@@ -706,6 +744,7 @@ app.registerExtension({
   actionBarButtons: [{ icon: "pi pi-user", label: "ZeroGen", tooltip: "ZeroGen account", onClick: () => openAccount() }],
   setup() {
     document.head.append(h("style", { id: "zerogen-css" }, CSS));
+    api.addEventListener("executed", keepAssets);
     api.addEventListener("progress_text", showStatus);
   },
   async beforeRegisterNodeDef(nodeType, nodeData) {
