@@ -52,13 +52,6 @@ const CSS = `
 .zg-pill.test{background:#e0a526;color:#1b1400}.zg-pill.live{background:#2f9e6f;color:#04150d}
 .zg-kv{display:grid;grid-template-columns:110px 1fr;gap:6px 12px;align-items:center}
 .zg-kv>span:nth-child(odd){color:#9a9aa3}
-.zg-dialog.wide{width:680px}
-.zg-list{display:flex;flex-direction:column;gap:4px;max-height:52vh;overflow:auto}
-.zg-item{display:grid;grid-template-columns:1fr auto;gap:2px 10px;text-align:left;background:#26262b;border:1px solid #34343a;border-radius:8px;padding:8px 12px;color:#e6e6e6;cursor:pointer;font:inherit}
-.zg-item:hover,.zg-item:focus{border-color:#7c5cff;outline:none}
-.zg-item.sel{border-color:#7c5cff;background:#2d2840}
-.zg-item code{font-size:12px;color:#b9b9c2}
-.zg-tag{font-size:11.5px;color:#f3d28a;text-align:right}
 `;
 
 // A dialog in ComfyUI's own (extensionManager.dialog, which ComfyUI doesn't document), else in the
@@ -335,50 +328,28 @@ function accountSetting() {
 // doesn't contain when a workflow loads; a string keeps it, and the node checks it when run.
 const PICKER = "zerogen_model_picker"; // models.PICKER: the input option naming the capability
 
-async function openModelPicker(node, widget, capability, fresh = false) {
-  open?.close();
-  const dialog = (open = modal(`Pick a ZeroGen ${capability} model`, { wide: true }));
-  dialog.onClose.push(() => { open = null; });
-  const search = h("input", { class: "zg-input", placeholder: "Search by name, maker or operation", "aria-label": "Search models", spellcheck: "false" });
-  const operation = h("select", { class: "zg-input", style: "flex:none;width:220px", "aria-label": "Operation" }, h("option", { value: "" }, "All operations"));
-  const list = h("div", { class: "zg-list", role: "listbox", "aria-label": "Models" }, h("div", { class: "zg-muted" }, "Reading the catalog…"));
-  const note = h("div", { class: "zg-muted" });
-  const refresh = h("button", { class: "zg-btn", onclick: () => openModelPicker(node, widget, capability, true) }, "Refresh");
-  dialog.body.replaceChildren(h("div", { class: "zg-row" }, search, operation), list, h("div", { class: "zg-row" }, note, refresh));
-  search.focus();
-  let models;
-  try { models = (await call(`/zerogen/models?capability=${encodeURIComponent(capability)}${fresh ? "&fresh=1" : ""}`)).models; }
-  catch (e) {
-    list.replaceChildren(h("div", { class: "zg-card zg-error" }, e.message));
-    if (e.code === "not_signed_in") list.append(h("div", {}, h("button", { class: "zg-btn", onclick: () => openAccount() }, "Open the ZeroGen account")));
-    return;
-  }
-  const counts = {};
-  for (const m of models) counts[m.operation] = (counts[m.operation] || 0) + 1;
-  for (const o of Object.keys(counts).sort()) operation.append(h("option", { value: o }, `${o} (${counts[o]})`));
-  const choose = (m) => {
-    widget.value = m.id;
-    widget.callback?.(m.id);
+// Rows "Name · operation", in the catalog's order, from the pack's catalog cache.
+async function openModelPicker(node, widget, capability, at) {
+  const rows = await menuRows(async () => (await call(`/zerogen/models?capability=${encodeURIComponent(capability)}`)).models
+    .map((m) => ({ text: `${m.name} · ${m.operation}${m.status === "deprecated" ? " (deprecated)" : ""}`, value: m.id })));
+  nativeMenu(rows, at, (row) => {
+    if (row.account) return openAccount();
+    widget.value = row.value;
+    widget.callback?.(row.value);
     node.setDirtyCanvas?.(true, true);
-    dialog.close();
-  };
-  let rows = [];
-  const draw = () => {
-    const q = search.value.trim().toLowerCase();
-    rows = models.filter((m) => (!operation.value || m.operation === operation.value) && (!q || `${m.id} ${m.name}`.toLowerCase().includes(q)));
-    list.replaceChildren(...rows.map((m) => h("button", { class: `zg-item${m.id === widget.value ? " sel" : ""}`, role: "option", "aria-selected": m.id === widget.value ? "true" : "false", onclick: () => choose(m) },
-      h("b", {}, m.name),
-      h("span", { class: "zg-tag" }, m.status === "deprecated" ? `Deprecated${m.sunset_at ? `, refused from ${m.sunset_at.slice(0, 10)}` : ""}` : ""),
-      h("code", {}, m.id),
-      h("span", { class: "zg-muted" }, m.operation))));
-    if (!rows.length) list.replaceChildren(h("div", { class: "zg-muted" }, "No model matches."));
-    const saved = widget.value && !models.some((m) => m.id === widget.value) ? ` This node's ${widget.value} isn't in the list; it runs only if your organization can use it.` : "";
-    note.textContent = `${rows.length} of ${models.length} ${capability} models your organization can run.${saved}`;
-  };
-  search.addEventListener("input", draw);
-  search.addEventListener("keydown", (e) => { if (e.key === "Enter" && rows.length) choose(rows[0]); });
-  operation.addEventListener("change", draw);
-  draw();
+  });
+}
+
+// A menu's rows from `load`, or its refusal as one row, with the account for a sign-in.
+async function menuRows(load) {
+  try {
+    const rows = await load();
+    return rows.length ? rows : [{ text: "Nothing to pick", disabled: true }];
+  } catch (e) {
+    const rows = [{ text: e.message, disabled: true }];
+    if (e.code === "not_signed_in") rows.push({ text: "Open the ZeroGen account…", account: true });
+    return rows;
+  }
 }
 
 function addModelPickers(nodeType, nodeData) {
@@ -390,7 +361,8 @@ function addModelPickers(nodeType, nodeData) {
     const result = created?.apply(this, arguments);
     for (const [name, capability] of pickers) {
       const widget = this.widgets?.find((w) => w.name === name);
-      if (widget) addButtonAfter(this, widget, "Pick model…", () => openModelPicker(this, widget, capability));
+      if (!widget) continue;
+      const button = addButtonAfter(this, widget, "Pick model…", (value, canvas, node, pos, event) => openModelPicker(this, widget, capability, menuPoint(this, button, event)));
     }
     return result;
   };
