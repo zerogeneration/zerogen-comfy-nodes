@@ -316,6 +316,7 @@ def test_the_asset_picker(account: Account, stub: StubApi) -> None:
         stub.add_asset("chair.glb", "model/gltf-binary", data=b"glTF")  # not loadable
         first = await body(await client.get("/zerogen/assets"))
         assert len(first["assets"]) == 49 and first["next_cursor"] == "50"
+        preview = first["assets"][0].pop("preview")
         assert first["assets"][0] == {
             "id": clip,
             "name": "hero clip.mp4",
@@ -325,6 +326,8 @@ def test_the_asset_picker(account: Account, stub: StubApi) -> None:
             "labels": ["approved"],
             "created_at": "2026-12-01T00:00:00+00:00",
         }
+        assert set(preview) == {"image_96_url", "image_512_url", "video_url", "expires_at"}
+        assert preview["video_url"] and preview["expires_at"]
         rest = await body(await client.get("/zerogen/assets?cursor=50"))
         assert len(rest["assets"]) == 12 and rest["next_cursor"] is None
         found = await body(await client.get("/zerogen/assets?q=plate%200007&type=image"))
@@ -338,5 +341,37 @@ def test_the_asset_picker(account: Account, stub: StubApi) -> None:
         named = await body(await client.get(f"/zerogen/asset?id={clip}"))
         assert named["name"] == "hero clip.mp4"
         assert (await client.get("/zerogen/asset?id=../x")).status == 400
+
+    serve(account, scenario)
+
+
+def test_the_asset_picker_passes_previews_through(account: Account, stub: StubApi) -> None:
+    async def scenario(client: TestClient) -> None:
+        await client.post("/zerogen/key", json={"api_key": LIVE_KEY})
+        stub.add_asset("voice.mp3", "audio/mpeg", data=b"ID3")
+        stub.add_asset("draft.png", previewed=False)
+        stub.add_asset("clip.mp4", "video/mp4")
+        stub.add_asset("still.png")
+        listed = (await body(await client.get("/zerogen/assets")))["assets"]
+        by_name = {a["name"]: a["preview"] for a in listed}
+        assert by_name["voice.mp3"] is None and by_name["draft.png"] is None
+        still, clip = by_name["still.png"], by_name["clip.mp4"]
+        assert still["video_url"] is None and clip["video_url"]
+        image = await client.get(still["image_512_url"])
+        assert image.status == 200 and image.content_type == "image/png"
+        assert (await client.get(still["image_96_url"])).status == 200
+        video = await client.get(clip["video_url"])
+        assert video.status == 200 and video.content_type == "video/mp4"
+        assert "no-store" in video.headers["Cache-Control"]
+        assert (await client.get(still["image_512_url"].replace("512", "1024"))).status == 403
+        # A preview URL stops loading once it expires; reading the asset again gives a fresh one.
+        stub.preview_seconds = -1
+        expired = (await body(await client.get("/zerogen/assets?q=still")))["assets"][0]
+        assert (await client.get(expired["preview"]["image_512_url"])).status == 403
+        stub.preview_seconds = 300
+        fresh = (await body(await client.get("/zerogen/assets?q=still")))["assets"][0]
+        assert (await client.get(fresh["preview"]["image_512_url"])).status == 200
+        named = await body(await client.get("/zerogen/asset?id=" + listed[0]["id"]))
+        assert "preview" not in named  # only the picker's grid gets preview URLs
 
     serve(account, scenario)

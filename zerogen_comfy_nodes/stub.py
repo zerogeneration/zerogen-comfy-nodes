@@ -156,6 +156,8 @@ class StubApi:
     vendor won't stop does."""
     cancel_keeps: int = 0
     """Outputs a vendor had already finished when a run is stopped: they're kept and charged."""
+    preview_seconds: float = 300.0
+    """How long an asset's preview URLs load, as the API's signed URLs."""
     calls: list[tuple[str, str]] = field(default_factory=list)
     """Each request's method and path, for tests. Never its headers or body."""
 
@@ -242,9 +244,11 @@ class StubApi:
         favorite: bool = False,
         prompt: str | None = None,
         data: bytes | None = None,
+        previewed: bool = True,
     ) -> str:
         """Puts an asset in the Library, as if someone had uploaded it, and returns its ID.
-        `folders` and `labels` are IDs; `data` defaults to a small PNG, or `VIDEO`."""
+        `folders` and `labels` are IDs; `data` defaults to a small PNG, or `VIDEO`. With
+        `previewed` False its previews aren't made yet."""
         if data is None:
             data = VIDEO if mime_type.startswith("video/") else _png(4, 2, (200, 100, 50))
         with self._lock:
@@ -260,10 +264,39 @@ class StubApi:
                 labels=set(labels),
                 favorite=favorite,
                 prompt=prompt,
+                previewed=previewed,
                 sequence=self._next(),
             )
             self.assets[asset.id] = asset
             return asset.id
+
+    def seed_library(self) -> None:
+        """A few assets in the API sandbox, which a test credential reads, for the asset picker
+        in a stub-backed ComfyUI: audio, an image whose previews aren't made yet, a video, and
+        an image, newest last."""
+        sandbox = "proj_sandbox"
+        self.add_asset("Stub voice.mp3", "audio/mpeg", project_id=sandbox, data=b"ID3 stub")
+        self.add_asset("Stub draft.png", project_id=sandbox, previewed=False)
+        self.add_asset("Stub waves.mp4", "video/mp4", project_id=sandbox)
+        self.add_asset("Stub harbour.png", project_id=sandbox, data=_png(64, 48, (40, 120, 200)))
+
+    def preview(self, asset_id: str, kind: str, expires: float) -> tuple[bytes, str] | None:
+        """A preview URL's file and its type, or None once `expires` has passed, or for an asset
+        or preview there isn't. The pack serves these at `PREVIEWS` in a stub-backed ComfyUI."""
+        if expires < time.time():
+            return None
+        with self._lock:
+            asset = _library(self).get(asset_id)
+        if asset is None or _preview_kind(asset) is None:
+            return None
+        if kind == "video":
+            return (VIDEO, "video/mp4") if asset.mime_type.startswith("video/") else None
+        if kind not in ("96", "512"):
+            return None
+        if asset.mime_type == "image/png":
+            return asset.data, "image/png"
+        shade = hashlib.sha256(asset.id.encode()).digest()
+        return _png(16, 9, (shade[0], shade[1], shade[2])), "image/png"
 
     def _next(self) -> int:
         """The next asset's place in creation order; the lock is held."""
@@ -870,6 +903,33 @@ def _get_download(stub: StubApi, request: httpx.Request) -> httpx.Response:
     return httpx.Response(404)
 
 
+PREVIEWS = "/zerogen/stub/preview"
+"""Where a stub-backed ComfyUI serves the stub's previews (`StubApi.preview`): a path on that
+ComfyUI, since the browser can't reach the stub's own storage host."""
+
+
+def _preview_kind(asset: _Asset) -> str | None:
+    kind = asset.mime_type.split("/", 1)[0]
+    return kind if kind in ("image", "video") and asset.previewed else None
+
+
+def _preview_json(stub: StubApi, asset: _Asset) -> dict[str, Any] | None:
+    """The asset's previews as the API gives them: null for audio and until they're made."""
+    kind = _preview_kind(asset)
+    if kind is None:
+        return None
+    expires = int(time.time() + stub.preview_seconds)
+    url = f"{PREVIEWS}/{asset.id}/{{}}?expires={expires}&signature=stub"
+    return {
+        "image96Url": url.format("96"),
+        "image512Url": url.format("512"),
+        "videoUrl": url.format("video") if kind == "video" else None,
+        "expiresAt": datetime.fromtimestamp(expires, timezone.utc)
+        .isoformat()
+        .replace("+00:00", "Z"),
+    }
+
+
 def _png(width: int, height: int, rgb: tuple[int, int, int]) -> bytes:
     """A solid-colour PNG, without an image library."""
 
@@ -1046,6 +1106,7 @@ class _Asset:
     run_id: str | None = None
     output_index: int | None = None
     origin: str = "upload"
+    previewed: bool = True
     sequence: int = 0
     """Creation order, for sorting."""
 
@@ -1074,7 +1135,7 @@ class _Asset:
             "deletedAt": None,
             "webUrl": None,
             "attachmentCount": None,
-            "preview": None,
+            "preview": _preview_json(stub, self),
         }
         if detail:
             found |= {"prompt": self.prompt, "promptTruncated": False, "attachments": None}

@@ -26,6 +26,7 @@ from .quotes import QuoteBook, inputs_from_json, values_from_json
 from .run_node import SAFE_ID
 from .settings import CAPABILITIES as RUN_CAPABILITIES
 from .settings import DEFAULTS, InvalidSettings, SettingsStore
+from .stub import PREVIEWS
 
 Handler = Callable[[web.Request], Awaitable[web.StreamResponse]]
 
@@ -186,6 +187,26 @@ def add_routes(routes: web.RouteTableDef, context: RouteContext) -> None:
         if not SAFE_ID.fullmatch(asset_id):
             return error(400, "invalid_asset", "Send id, an asset ID.")
         return web.json_response(await context.library.asset(request_user(request), asset_id))
+
+    @routes.get(PREVIEWS + "/{asset_id}/{kind}")
+    async def get_stub_preview(request: web.Request) -> web.StreamResponse:
+        """A stub asset's preview, standing in for the signed storage URL the API would give.
+        Only in a stub-backed ComfyUI; like a signed URL, it needs no credential."""
+        stub = context.account.backend.stub
+        try:
+            expires = float(request.rel_url.query.get("expires", ""))
+        except ValueError:
+            expires = 0.0
+        found = None
+        if stub is not None:
+            info = request.match_info
+            found = await asyncio.to_thread(stub.preview, info["asset_id"], info["kind"], expires)
+        if found is None:
+            return web.Response(status=403 if stub is not None else 404)
+        data, content_type = found
+        return web.Response(
+            body=data, content_type=content_type, headers={"Cache-Control": "private, no-store"}
+        )
 
     @routes.post("/zerogen/quote")
     @_refusals

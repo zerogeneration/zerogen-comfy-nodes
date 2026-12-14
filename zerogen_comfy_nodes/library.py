@@ -52,6 +52,19 @@ def _describe(project: Any) -> dict[str, Any]:
     }
 
 
+def describe_preview(preview: Any) -> dict[str, Any] | None:
+    """An asset's previews for the picker: signed URLs that load without a credential and expire
+    at `expires_at`. They're for the picker's tiles only; never log or save them."""
+    if preview is None:
+        return None
+    return {
+        "image_96_url": preview.image96_url,
+        "image_512_url": preview.image512_url,
+        "video_url": preview.video_url,
+        "expires_at": preview.expires_at.isoformat(),
+    }
+
+
 def describe_asset(asset: Any) -> dict[str, Any]:
     return {
         "id": asset.id,
@@ -145,7 +158,11 @@ class LibraryPickers:
                 cursor=cursor,
             )
         return {
-            "assets": [describe_asset(a) for a in page.data if a.type in ASSET_TYPES],
+            "assets": [
+                describe_asset(a) | {"preview": describe_preview(a.preview)}
+                for a in page.data
+                if a.type in ASSET_TYPES
+            ],
             "next_cursor": page.next_cursor,
         }
 

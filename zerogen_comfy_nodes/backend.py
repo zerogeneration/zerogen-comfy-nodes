@@ -44,7 +44,9 @@ def from_environment(env: Mapping[str, str] | None = None) -> Backend:
     env = os.environ if env is None else env
     choice = (env.get("ZEROGEN_COMFY_BACKEND") or "api").strip().lower()
     if choice == "stub":
-        return Backend(apps.STUB, StubApi(interval=2.0))
+        stub = StubApi(interval=2.0)
+        stub.seed_library()
+        return Backend(apps.STUB, stub)
     if choice != "api":
         raise ValueError(f"ZEROGEN_COMFY_BACKEND must be api or stub, not {choice!r}")
     return Backend((env.get("ZEROGEN_BASE_URL") or apps.PRODUCTION).rstrip("/"))

@@ -54,6 +54,18 @@ const CSS = `
 .zg-pick:disabled{opacity:.5;cursor:default}
 .zg-kv{display:grid;grid-template-columns:110px 1fr;gap:6px 12px;align-items:center}
 .zg-kv>span:nth-child(odd){color:#9a9aa3}
+.zg-dialog.grid{width:800px}
+.zg-tag{font-size:11.5px;color:#f3d28a;text-align:right}
+.zg-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px;max-height:56vh;overflow:auto;padding:3px}
+.zg-tile{display:flex;flex-direction:column;gap:5px;min-width:0;text-align:left;background:#26262b;border:1px solid #34343a;border-radius:10px;padding:6px;color:#e6e6e6;cursor:pointer;font:inherit}
+.zg-tile:hover{border-color:#7c5cff}
+.zg-tile:focus{outline:none}
+.zg-tile:focus-visible{outline:2px solid #b7a6ff;outline-offset:2px;border-color:#7c5cff}
+.zg-tile.sel{border-color:#7c5cff;background:#2d2840}
+.zg-thumb{position:relative;aspect-ratio:1;border-radius:6px;overflow:hidden;background:#141416;display:flex;align-items:center;justify-content:center;color:#9a9aa3;font-size:12px;text-transform:uppercase;letter-spacing:1px}
+.zg-thumb img,.zg-thumb video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.zg-tile-name{font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.zg-tile-meta{display:flex;justify-content:flex-end}
 `;
 
 // A dialog in ComfyUI's own (extensionManager.dialog, which ComfyUI doesn't document), else in the
@@ -557,22 +569,57 @@ function pickerFailed(list, e) {
 }
 
 // The asset picker fills Load Asset's STRING asset_id (library.py), searching the Library a page at a
-// time. Names and labels are untrusted, so they're only ever text.
+// time, as a grid of previews. Names and labels are untrusted, so they're only ever text. Preview
+// URLs are signed and expire: they live in this dialog only, never in a widget, log or workflow.
 const ASSET_PICKER = "zerogen_asset_picker"; // library.ASSET_PICKER
 const SEARCH_DELAY_MS = 300;
+const PREVIEW_EARLY_MS = 15000; // re-read a page this long before its previews expire
+
+// A preview URL the picker may load: the API's signed storage URLs, or the stub's on this ComfyUI.
+function previewUrl(url) {
+  if (typeof url !== "string") return null;
+  if (url.startsWith("/zerogen/stub/preview/")) return api.apiURL(url);
+  return url.startsWith("https://") ? url : null;
+}
+
+function assetThumb(a, onFail) {
+  const thumb = h("div", { class: "zg-thumb" }, h("span", {}, a.type));
+  const image = previewUrl(a.preview?.image_512_url);
+  if (image) {
+    const img = h("img", { alt: "", loading: "lazy", decoding: "async", draggable: "false" });
+    img.addEventListener("error", () => { img.remove(); onFail(); }, { once: true });
+    img.src = image;
+    thumb.append(img);
+  }
+  const video = a.type === "video" ? previewUrl(a.preview?.video_url) : null;
+  if (video) {
+    thumb.zerogenPlay = (on) => {
+      thumb.querySelector("video")?.remove();
+      if (!on) return;
+      const player = h("video", { loop: true, playsinline: true, preload: "auto", "aria-hidden": "true" });
+      player.muted = true;
+      player.src = video;
+      player.addEventListener("error", () => player.remove(), { once: true });
+      thumb.append(player);
+      player.play().catch(() => {});
+    };
+  }
+  return thumb;
+}
 
 async function openAssetPicker(node, widget) {
   open?.close();
   const dialog = (open = modal("Pick a ZeroGen asset", { wide: true }));
+  dialog.body.parentElement.classList.add("grid");
   const search = h("input", { class: "zg-input", placeholder: "Search names", "aria-label": "Search assets", spellcheck: "false" });
   const type = h("select", { class: "zg-input", style: "flex:none;width:110px", "aria-label": "Type" },
     h("option", { value: "" }, "Any type"), h("option", { value: "image" }, "Images"), h("option", { value: "video" }, "Videos"), h("option", { value: "audio" }, "Audio"));
   const project = h("select", { class: "zg-input", style: "flex:none;width:180px", "aria-label": "Project" }, h("option", { value: "" }, "All projects"));
   const favorite = h("input", { type: "checkbox" });
-  const list = pickerList("Assets");
+  const grid = h("div", { class: "zg-grid", role: "listbox", "aria-label": "Assets" }, h("div", { class: "zg-muted" }, "Reading your Library…"));
   const note = h("div", { class: "zg-muted" });
   const more = h("button", { class: "zg-btn", hidden: true }, "More");
-  dialog.body.replaceChildren(h("div", { class: "zg-row" }, search, type, project, h("label", { class: "zg-row", style: "gap:6px" }, favorite, "Favorites")), list, h("div", { class: "zg-row" }, note, more));
+  dialog.body.replaceChildren(h("div", { class: "zg-row" }, search, type, project, h("label", { class: "zg-row", style: "gap:6px" }, favorite, "Favorites")), grid, h("div", { class: "zg-row" }, note, more));
   search.focus();
   const names = {};
   loadProjects().then((projects) => {
@@ -580,13 +627,70 @@ async function openAssetPicker(node, widget) {
   }, () => {});
   const current = String(widget.value ?? "").trim();
   const choose = (a) => { assetNames.set(a.id, a.name); setValue(node, widget, a.id); dialog.close(); };
-  const row = (a) => h("button", { class: `zg-item${a.id === current ? " sel" : ""}`, role: "option", "aria-selected": a.id === current ? "true" : "false", onclick: () => choose(a) },
-    h("b", {}, a.name),
-    h("span", { class: "zg-tag" }, `${a.favorite ? "★ " : ""}${a.type}`),
-    h("code", {}, a.id),
-    h("span", { class: "zg-muted" }, [names[a.project_id], ...a.labels].filter(Boolean).join(" · ")));
-  let rows = [], cursor = null, asked = 0, timer = null;
-  dialog.onClose.push(() => { open = null; clearTimeout(timer); asked += 1; });
+
+  // Each page read keeps its query and cursor, so it can be read again for fresh preview URLs.
+  let pages = [], cursor = null, asked = 0, timer = null, closed = false;
+  const rows = () => pages.flatMap((p) => p.rows);
+  const stopPages = () => { for (const p of pages) clearTimeout(p.expiry); };
+  dialog.onClose.push(() => { open = null; closed = true; clearTimeout(timer); stopPages(); asked += 1; });
+
+  const tiles = () => [...grid.querySelectorAll('[role="option"]')];
+  const focusTile = (tile) => {
+    for (const t of tiles()) t.tabIndex = t === tile ? 0 : -1;
+    tile.focus();
+    tile.scrollIntoView({ block: "nearest" });
+  };
+  const columns = () => {
+    const all = tiles();
+    const top = all[0]?.offsetTop;
+    const n = all.findIndex((t) => t.offsetTop !== top);
+    return n > 0 ? n : Math.max(all.length, 1);
+  };
+  const tile = (a, page) => {
+    const thumb = assetThumb(a, () => reread(page));
+    const detail = [a.id, names[a.project_id], ...a.labels].filter(Boolean).join(" · ");
+    const el = h("button", { class: `zg-tile${a.id === current ? " sel" : ""}`, role: "option", "aria-selected": a.id === current ? "true" : "false", title: detail, tabindex: "-1", onclick: () => choose(a) },
+      thumb,
+      h("span", { class: "zg-tile-name" }, a.name),
+      h("span", { class: "zg-tile-meta" }, h("span", { class: "zg-tag" }, `${a.favorite ? "★ " : ""}${a.type}`)));
+    el.zerogenAsset = a;
+    if (thumb.zerogenPlay) {
+      for (const on of ["mouseenter", "focus"]) el.addEventListener(on, () => thumb.zerogenPlay(true));
+      for (const off of ["mouseleave", "blur"]) el.addEventListener(off, () => thumb.zerogenPlay(false));
+    }
+    return el;
+  };
+  const draw = () => {
+    const focused = document.activeElement?.zerogenAsset?.id;
+    const shown = pages.flatMap((p) => p.rows.map((a) => tile(a, p)));
+    grid.replaceChildren(...shown);
+    if (!shown.length) grid.replaceChildren(h("div", { class: "zg-muted" }, search.value.trim().length === 1 ? "Type two letters or more." : "No asset matches."));
+    const all = tiles();
+    const home = all.find((t) => t.zerogenAsset.id === focused) || all.find((t) => t.classList.contains("sel")) || all[0];
+    if (home) home.tabIndex = 0;
+    if (focused && home?.zerogenAsset.id === focused) home.focus();
+    more.hidden = !cursor;
+    note.textContent = `${rows().length}${cursor ? "+" : ""} assets, newest first.`;
+  };
+  // Previews expire about five minutes after a read: read the page again shortly before.
+  const watchExpiry = (page) => {
+    clearTimeout(page.expiry);
+    const ends = page.rows.map((a) => Date.parse(a.preview?.expires_at ?? "")).filter((t) => !Number.isNaN(t));
+    if (!ends.length) return;
+    page.expiry = setTimeout(() => reread(page), Math.max(Math.min(...ends) - Date.now() - PREVIEW_EARLY_MS, 1000));
+  };
+  const reread = async (page) => {
+    if (closed || page.rereading || page.reread >= 2) return; // a preview that fails twice stays a plain tile
+    page.rereading = true;
+    page.reread = (page.reread ?? 0) + 1;
+    try {
+      const fresh = await call(`/zerogen/assets?${page.params}`);
+      if (closed || !pages.includes(page)) return;
+      page.rows = fresh.assets;
+      watchExpiry(page);
+      draw();
+    } catch { /* keep the tiles as they are */ } finally { page.rereading = false; }
+  };
   const load = async (after) => {
     const ask = ++asked;
     const q = search.value.trim();
@@ -594,19 +698,35 @@ async function openAssetPicker(node, widget) {
     if (q.length >= 2) params.set("q", q);
     if (favorite.checked) params.set("favorite", "1");
     if (after) params.set("cursor", after);
-    if (!after) list.replaceChildren(h("div", { class: "zg-muted" }, "Searching your Library…"));
+    if (!after) grid.replaceChildren(h("div", { class: "zg-muted" }, "Searching your Library…"));
     let page;
-    try { page = await call(`/zerogen/assets?${params}`); } catch (e) { if (ask === asked) pickerFailed(list, e); return; }
+    try { page = await call(`/zerogen/assets?${params}`); } catch (e) { if (ask === asked) pickerFailed(grid, e); return; }
     if (ask !== asked) return;
-    rows = after ? rows.concat(page.assets) : page.assets;
+    if (!after) { stopPages(); pages = []; }
+    const read = { params: params.toString(), rows: page.assets, expiry: null, reread: 0, rereading: false };
+    pages.push(read);
     cursor = page.next_cursor;
-    list.replaceChildren(...rows.map(row));
-    if (!rows.length) list.replaceChildren(h("div", { class: "zg-muted" }, q.length === 1 ? "Type two letters or more." : "No asset matches."));
-    more.hidden = !cursor;
-    note.textContent = `${rows.length}${cursor ? "+" : ""} assets, newest first.`;
+    watchExpiry(read);
+    draw();
   };
+  grid.addEventListener("keydown", (e) => {
+    const all = tiles();
+    const at = all.indexOf(document.activeElement);
+    if (at < 0) return;
+    const step = { ArrowRight: 1, ArrowLeft: -1, ArrowDown: columns(), ArrowUp: -columns(), Home: -at, End: all.length - 1 - at }[e.key];
+    if (step !== undefined) {
+      e.preventDefault();
+      focusTile(all[Math.min(Math.max(at + step, 0), all.length - 1)]);
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      choose(all[at].zerogenAsset);
+    }
+  });
   search.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(() => load(null), SEARCH_DELAY_MS); });
-  search.addEventListener("keydown", (e) => { if (e.key === "Enter" && rows.length) choose(rows[0]); });
+  search.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && rows().length) choose(rows()[0]);
+    else if (e.key === "ArrowDown" && tiles().length) { e.preventDefault(); focusTile(tiles().find((t) => t.tabIndex === 0) || tiles()[0]); }
+  });
   for (const control of [type, project, favorite]) control.addEventListener("change", () => load(null));
   more.onclick = () => load(cursor);
   load(null);
