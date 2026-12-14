@@ -129,7 +129,11 @@ class StubApi:
             }
         grant = self._access.get(token)
         if grant is None:
-            return _error(401, "invalid_token", "The access token isn't valid.")
+            return _error(
+                401,
+                "invalid_token",
+                "The access token is invalid, expired or signed out. Sign in again.",
+            )
         mode = _app_mode(grant.client_id)
         return {
             "mode": mode,
@@ -154,7 +158,13 @@ class StubApi:
         match = next((o for o in allowed if o["id"] == wanted), None)
         if match is None:
             return _error(
-                403, "organization_not_allowed", "This credential can't act in that organization."
+                403,
+                "organization_not_selected",
+                "An API key acts only in its own organization. Leave out ZeroGen-Organization, "
+                "or name the key's."
+                if caller["apiKey"] is not None
+                else "This sign-in can't act in that organization. "
+                "GET /v1/me lists the organizations it can.",
             )
         return match
 
@@ -299,7 +309,14 @@ def _json(body: Any, status: int = 200) -> httpx.Response:
 
 
 def _error(status: int, code: str, message: str, retryable: bool = False) -> httpx.Response:
-    return _json({"error": {"code": code, "message": message, "retryable": retryable}}, status)
+    error = {
+        "code": code,
+        "message": message,
+        "param": None,
+        "retryable": retryable,
+        "details": None,
+    }
+    return _json({"error": error}, status)
 
 
 def _oauth_error(status: int, error: str) -> httpx.Response:

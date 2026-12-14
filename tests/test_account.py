@@ -202,7 +202,11 @@ def test_a_sign_in_out_of_reach_of_its_organization_can_pick_another(
     stub.organizations[:] = [o for o in stub.organizations if o["id"] != "org_stub_other"]
     summary = asyncio.run(account.summary("default", fresh=True))
     assert summary["signed_in"] is False
-    assert summary["error"]["code"] == "organization_not_allowed"
+    assert summary["error"] == {
+        "code": "organization_not_selected",
+        "message": "This sign-in can't act in that organization. "
+        "GET /v1/me lists the organizations it can.",
+    }
     assert [o["id"] for o in summary["organizations"]] == ["org_stub"]
     summary = asyncio.run(account.set_organization("default", "org_stub"))
     assert summary["signed_in"] and summary["organization"]["id"] == "org_stub"

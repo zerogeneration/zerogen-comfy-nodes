@@ -144,7 +144,7 @@ class Account:
                 "credential": kind,
                 "error": {"code": code, "message": message},
             }
-            if code == "organization_not_allowed" and kind == "signin":
+            if code == "organization_not_selected" and kind == "signin":
                 # The chosen organization is out of reach now: list the ones the sign-in still
                 # reaches, so the person can pick one without signing in again.
                 ended["organizations"] = await self._reachable(user)
