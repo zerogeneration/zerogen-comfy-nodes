@@ -13,9 +13,11 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
+import httpx
 import zerogen
 from aiohttp import web
 
+from . import previews
 from .account import Account, AccountError, describe
 from .body import InvalidRequest
 from .clients import NotSignedIn
@@ -26,7 +28,6 @@ from .quotes import QuoteBook, inputs_from_json, values_from_json
 from .run_node import SAFE_ID
 from .settings import CAPABILITIES as RUN_CAPABILITIES
 from .settings import DEFAULTS, InvalidSettings, SettingsStore
-from .stub import PREVIEWS
 
 Handler = Callable[[web.Request], Awaitable[web.StreamResponse]]
 
@@ -180,6 +181,12 @@ def add_routes(routes: web.RouteTableDef, context: RouteContext) -> None:
         )
         return web.json_response(page)
 
+    @routes.get("/zerogen/labels")
+    @_refusals
+    async def get_labels(request: web.Request) -> web.Response:
+        """The organization's label names, for the labels picker."""
+        return web.json_response(await context.library.labels(request_user(request)))
+
     @routes.get("/zerogen/asset")
     @_refusals
     async def get_asset(request: web.Request) -> web.Response:
@@ -188,25 +195,38 @@ def add_routes(routes: web.RouteTableDef, context: RouteContext) -> None:
             return error(400, "invalid_asset", "Send id, an asset ID.")
         return web.json_response(await context.library.asset(request_user(request), asset_id))
 
-    @routes.get(PREVIEWS + "/{asset_id}/{kind}")
-    async def get_stub_preview(request: web.Request) -> web.StreamResponse:
-        """A stub asset's preview, standing in for the signed storage URL the API would give.
-        Only in a stub-backed ComfyUI; like a signed URL, it needs no credential."""
-        stub = context.account.backend.stub
+    @routes.get(previews.ROUTE + "/{token}")
+    async def get_preview(request: web.Request) -> web.StreamResponse:
+        """An asset preview the picker listed for this user, streamed from storage. Any other
+        token, or one that has expired, is refused (`previews`)."""
         try:
-            expires = float(request.rel_url.query.get("expires", ""))
-        except ValueError:
-            expires = 0.0
-        found = None
-        if stub is not None:
-            info = request.match_info
-            found = await asyncio.to_thread(stub.preview, info["asset_id"], info["kind"], expires)
-        if found is None:
-            return web.Response(status=403 if stub is not None else 404)
-        data, content_type = found
-        return web.Response(
-            body=data, content_type=content_type, headers={"Cache-Control": "private, no-store"}
-        )
+            user = request_user(request)
+        except UnknownUser:
+            return web.Response(status=403)
+        token = request.match_info["token"]
+        try:
+            upstream = await context.library.previews.open(user, token)
+        except httpx.HTTPError:
+            return web.Response(status=502)
+        if upstream is None:
+            return web.Response(status=404)
+        try:
+            media_type = upstream.headers.get("Content-Type", "")
+            if upstream.status_code != 200 or not media_type.startswith(previews.MEDIA_TYPES):
+                return web.Response(status=502)
+            headers = {"Content-Type": media_type, "Cache-Control": "private, no-store"}
+            if "Content-Length" in upstream.headers:
+                headers["Content-Length"] = upstream.headers["Content-Length"]
+            response = web.StreamResponse(headers=headers)
+            await response.prepare(request)
+            async for chunk in upstream.aiter_bytes():
+                await response.write(chunk)
+            await response.write_eof()
+            return response
+        except httpx.HTTPError:
+            return web.Response(status=502)
+        finally:
+            await upstream.aclose()
 
     @routes.post("/zerogen/quote")
     @_refusals

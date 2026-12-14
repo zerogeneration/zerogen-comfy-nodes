@@ -197,7 +197,8 @@ class StubApi:
             self.calls.append((request.method, request.url.path))
             route = _ROUTES.get((request.method, request.url.host, request.url.path))
             if route is None and request.url.host == STORAGE:
-                route = {"PUT": _put_bytes, "GET": _get_download}.get(request.method)
+                get = _get_preview if request.url.path.startswith(PREVIEWS) else _get_download
+                route = {"PUT": _put_bytes, "GET": get}.get(request.method)
             if route is None and request.url.host == API.host:
                 for (method, pattern), handler in _PATTERNS.items():
                     if method == request.method and pattern.fullmatch(request.url.path):
@@ -279,24 +280,6 @@ class StubApi:
         self.add_asset("Stub draft.png", project_id=sandbox, previewed=False)
         self.add_asset("Stub waves.mp4", "video/mp4", project_id=sandbox)
         self.add_asset("Stub harbour.png", project_id=sandbox, data=_png(64, 48, (40, 120, 200)))
-
-    def preview(self, asset_id: str, kind: str, expires: float) -> tuple[bytes, str] | None:
-        """A preview URL's file and its type, or None once `expires` has passed, or for an asset
-        or preview there isn't. The pack serves these at `PREVIEWS` in a stub-backed ComfyUI."""
-        if expires < time.time():
-            return None
-        with self._lock:
-            asset = _library(self).get(asset_id)
-        if asset is None or _preview_kind(asset) is None:
-            return None
-        if kind == "video":
-            return (VIDEO, "video/mp4") if asset.mime_type.startswith("video/") else None
-        if kind not in ("96", "512"):
-            return None
-        if asset.mime_type == "image/png":
-            return asset.data, "image/png"
-        shade = hashlib.sha256(asset.id.encode()).digest()
-        return _png(16, 9, (shade[0], shade[1], shade[2])), "image/png"
 
     def _next(self) -> int:
         """The next asset's place in creation order; the lock is held."""
@@ -903,9 +886,34 @@ def _get_download(stub: StubApi, request: httpx.Request) -> httpx.Response:
     return httpx.Response(404)
 
 
-PREVIEWS = "/zerogen/stub/preview"
-"""Where a stub-backed ComfyUI serves the stub's previews (`StubApi.preview`): a path on that
-ComfyUI, since the browser can't reach the stub's own storage host."""
+PREVIEWS = "/previews/"
+"""Where the stub's storage keeps previews: an image's PNG at both sizes, a shade for a video's
+images, and `VIDEO` for its video. A preview URL stops loading at its `expires`."""
+
+
+def _get_preview(stub: StubApi, request: httpx.Request) -> httpx.Response:
+    asset_id, _, kind = request.url.path.removeprefix(PREVIEWS).partition("/")
+    if request.url.params.get("signature") != "stub" or request.headers.get("Authorization"):
+        return httpx.Response(403)
+    try:
+        expires = float(request.url.params.get("expires", ""))
+    except ValueError:
+        return httpx.Response(403)
+    if expires < time.time():
+        return httpx.Response(403)
+    asset = _library(stub).get(asset_id)
+    if asset is None or _preview_kind(asset) is None:
+        return httpx.Response(403)
+    if kind == "video" and asset.mime_type.startswith("video/"):
+        return httpx.Response(200, content=VIDEO, headers={"Content-Type": "video/mp4"})
+    if kind not in ("96", "512"):
+        return httpx.Response(403)
+    if asset.mime_type == "image/png":
+        data = asset.data
+    else:
+        shade = hashlib.sha256(asset.id.encode()).digest()
+        data = _png(16, 9, (shade[0], shade[1], shade[2]))
+    return httpx.Response(200, content=data, headers={"Content-Type": "image/png"})
 
 
 def _preview_kind(asset: _Asset) -> str | None:
@@ -919,7 +927,7 @@ def _preview_json(stub: StubApi, asset: _Asset) -> dict[str, Any] | None:
     if kind is None:
         return None
     expires = int(time.time() + stub.preview_seconds)
-    url = f"{PREVIEWS}/{asset.id}/{{}}?expires={expires}&signature=stub"
+    url = f"https://{STORAGE}{PREVIEWS}{asset.id}/{{}}?expires={expires}&signature=stub"
     return {
         "image96Url": url.format("96"),
         "image512Url": url.format("512"),

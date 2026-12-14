@@ -12,7 +12,7 @@ import torch
 from comfy_api.latest import InputImpl, io, ui
 
 from . import host
-from .library import ASSET_PICKER, FOLDER_LOOKUP, FOLDER_PICKER, PROJECT_PICKER
+from .library import ASSET_PICKER, FOLDER_PICKER, LABELS_PICKER, PROJECT_PICKER
 from .library_node import (
     FAVORITES,
     MAX_FOUND,
@@ -410,7 +410,7 @@ class ZeroGenLoadAsset(io.ComfyNode):
                 found,
                 loaded.name,
                 loaded.prompt,
-                ui=ui.PreviewImage(image, cls=cls),
+                ui=with_assets(ui.PreviewImage(image, cls=cls), found),
             )
         if kind == "video":
             preview = ui.SavedResult(loaded.path.name, host.TEMP_SUBFOLDER, io.FolderType.temp)
@@ -423,7 +423,7 @@ class ZeroGenLoadAsset(io.ComfyNode):
                 found,
                 loaded.name,
                 loaded.prompt,
-                ui=ui.PreviewVideo([preview]),
+                ui=with_assets(ui.PreviewVideo([preview]), found),
             )
         audio = {"waveform": torch.from_numpy(samples)[None], "sample_rate": rate}
         return io.NodeOutput(
@@ -434,7 +434,7 @@ class ZeroGenLoadAsset(io.ComfyNode):
             found,
             loaded.name,
             loaded.prompt,
-            ui=ui.PreviewAudio(audio, cls=cls),
+            ui=with_assets(ui.PreviewAudio(audio, cls=cls), found),
         )
 
 
@@ -470,12 +470,13 @@ class ZeroGenFindAssets(io.ComfyNode):
                         "Only assets directly in this folder, such as SH010/plates; Pick folder… "
                         "lists them. Blank searches the whole project."
                     ),
-                    extra_dict={FOLDER_PICKER: "project", FOLDER_LOOKUP: True},
+                    extra_dict={FOLDER_PICKER: "project"},
                 ),
                 io.String.Input(
                     "labels",
                     default="",
                     tooltip="Label names, separated by commas; assets with any of them match.",
+                    extra_dict={LABELS_PICKER: True},
                 ),
                 io.Combo.Input("favorite", options=list(FAVORITES), default="any"),
                 io.Combo.Input("type", options=list(TYPES), default="any"),
@@ -543,7 +544,12 @@ class ZeroGenFindAssets(io.ComfyNode):
                 session.report(error)
                 raise
             session.progress.end(f"ZeroGen: found {len(found)}")
-        return io.NodeOutput([(ref,) for ref in found] if inputs["as_list"] else [found])
+        # A list feeds a node one asset at a time, so its first stands for each in a quote.
+        shown = found[:1] if inputs["as_list"] else found
+        return io.NodeOutput(
+            [(ref,) for ref in found] if inputs["as_list"] else [found],
+            ui={ASSETS_UI: [ref.id for ref in shown]},
+        )
 
 
 NODES = [ZeroGenImage, ZeroGenVideo, ZeroGenLoadAsset, ZeroGenFindAssets]

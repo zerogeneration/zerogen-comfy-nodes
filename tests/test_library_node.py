@@ -82,7 +82,7 @@ def live(credentials: CredentialStore) -> None:
 
 def test_the_picker_keys_match_the_front_end() -> None:
     script = (Path(__file__).parent.parent / "web/zerogen.js").read_text("utf-8")
-    assert f'"{library.ASSET_PICKER}"' in script and f'"{library.FOLDER_LOOKUP}"' in script
+    assert f'"{library.ASSET_PICKER}"' in script and f'"{library.LABELS_PICKER}"' in script
 
 
 # ---------------------------------------------------------------------- Find Assets

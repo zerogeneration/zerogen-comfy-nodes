@@ -9,7 +9,6 @@ until it has run, so without them it says "from" (design section 6).
 
 from __future__ import annotations
 
-import re
 from typing import Any, Literal
 
 from zerogen import ZeroGenError
@@ -18,12 +17,11 @@ from .body import InvalidRequest, build, parse_settings, request_key
 from .catalog import UserCache
 from .clients import ClientFactory
 from .money import usd
-from .run_node import IMAGE_ROLES, VIDEO_ROLES, RunValues, check_values, output_fields
+from .run_node import IMAGE_ROLES, SAFE_ID, VIDEO_ROLES, RunValues, check_values, output_fields
 from .settings import Capability, Settings
 
 CACHE_SECONDS = 600
 MAX_INPUTS = 32
-ASSET_ID = re.compile(r"[A-Za-z0-9_-]{1,100}")
 
 SOCKETS = {"image": IMAGE_ROLES, "video": VIDEO_ROLES}
 """A run node's sockets by capability, to the API's roles."""
@@ -68,7 +66,7 @@ def inputs_from_json(body: dict[str, Any]) -> tuple[list[tuple[str, str]], Pendi
     inputs: list[tuple[str, str]] = []
     for socket, ids in given.items():
         if not isinstance(ids, list) or not all(
-            isinstance(i, str) and ASSET_ID.fullmatch(i) for i in ids
+            isinstance(i, str) and SAFE_ID.fullmatch(i) for i in ids
         ):
             raise InvalidRequest(f"inputs.{socket}", f"inputs.{socket} is a list of asset IDs.")
         inputs += [(socket, asset_id) for asset_id in ids]

@@ -492,7 +492,8 @@ def test_the_library_read_nodes_are_defined(comfy: Comfy) -> None:
     assert load["input"]["optional"]["asset"][0] == "ZEROGEN_ASSET"
     assert find["output"] == ["ZEROGEN_ASSET"] and find["output_is_list"] == [True]
     folder = find["input"]["required"]["folder"][1]
-    assert folder["zerogen_folder_picker"] == "project" and folder["zerogen_folder_lookup"]
+    assert folder["zerogen_folder_picker"] == "project"
+    assert find["input"]["required"]["labels"][1]["zerogen_labels_picker"]
     favorite = find["input"]["required"]["favorite"]
     assert favorite[0] == "COMBO" and favorite[1]["options"] == [
         "any",
@@ -539,6 +540,9 @@ def test_found_assets_load_and_stay_cached_for_one_account(comfy: Comfy) -> None
     assert done["status"]["status_str"] == "success", done["status"]
     assert len(done["outputs"]["3"]["images"]) == 1
     assert len(done["outputs"]["7"]["images"]) == 8  # the stub's one second at 8 frames a second
+    # Each names its assets, so a run node they feed can quote them before it runs.
+    found = done["outputs"]["1"]["zerogen_assets"]
+    assert len(found) == 1 and done["outputs"]["2"]["zerogen_assets"] == found
     again = _run(comfy, kai, graph)
     assert {"1", "2", "3", "4", "5", "6", "7"} <= set(_cached(again))
     # Another user searches and loads afresh, so their access is checked.

@@ -17,24 +17,29 @@ folder a run just made is there.
 Load Asset's `asset_id` is a STRING too, filled by the asset picker, which searches the Library a
 page at a time (`/zerogen/assets`) and reads one asset to name it on the node (`/zerogen/asset`).
 Neither is cached: the Library changes as the team works. Names and labels are untrusted text.
+The grid's previews come through the pack (`previews`), never as signed URLs. A labels input is a
+STRING of names too; its picker checks names from `/zerogen/labels`.
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 from .catalog import CACHE_SECONDS, UserCache
 from .clients import ClientFactory
+from .previews import PreviewTokens
 
 PROJECT_PICKER = "zerogen_project_picker"
 """The key in a project input's options that gives it the project picker."""
 FOLDER_PICKER = "zerogen_folder_picker"
 """The key in a folder input's options that gives it the folder picker; its value names the
 node's project input."""
-FOLDER_LOOKUP = "zerogen_folder_lookup"
-"""Beside `FOLDER_PICKER`, for a node that looks its folder up and never makes it."""
 ASSET_PICKER = "zerogen_asset_picker"
 """The key in an asset ID input's options that gives it the asset picker."""
+LABELS_PICKER = "zerogen_labels_picker"
+"""The key in a labels input's options that gives it the labels picker, which checks the
+organization's labels by name into its comma-separated list."""
 PAGE_SIZE = 100
 """The API's largest page of projects or folders."""
 ASSET_PAGE = 50
@@ -52,15 +57,20 @@ def _describe(project: Any) -> dict[str, Any]:
     }
 
 
-def describe_preview(preview: Any) -> dict[str, Any] | None:
-    """An asset's previews for the picker: signed URLs that load without a credential and expire
-    at `expires_at`. They're for the picker's tiles only; never log or save them."""
+def describe_preview(preview: Any, issue: Callable[[str, float], str]) -> dict[str, Any] | None:
+    """An asset's previews for the picker, each as the pack's path that `issue` gives for its
+    signed URL (`previews`), and when they expire."""
     if preview is None:
         return None
+    expires = preview.expires_at.timestamp()
+
+    def path(url: str | None) -> str | None:
+        return issue(url, expires) if url else None
+
     return {
-        "image_96_url": preview.image96_url,
-        "image_512_url": preview.image512_url,
-        "video_url": preview.video_url,
+        "image_96_url": path(preview.image96_url),
+        "image_512_url": path(preview.image512_url),
+        "video_url": path(preview.video_url),
         "expires_at": preview.expires_at.isoformat(),
     }
 
@@ -105,6 +115,7 @@ def folder_paths(folders: list[Any]) -> tuple[list[dict[str, str]], int]:
 class LibraryPickers:
     def __init__(self, factory: ClientFactory) -> None:
         self.factory = factory
+        self.previews = PreviewTokens(factory.backend)
         self._projects: UserCache[list[dict[str, Any]]] = UserCache(
             self._load_projects, CACHE_SECONDS
         )
@@ -157,14 +168,25 @@ class LibraryPickers:
                 limit=ASSET_PAGE,
                 cursor=cursor,
             )
+
+        def issue(url: str, expires: float) -> str:
+            return self.previews.issue(user, url, expires)
+
         return {
             "assets": [
-                describe_asset(a) | {"preview": describe_preview(a.preview)}
+                describe_asset(a) | {"preview": describe_preview(a.preview, issue)}
                 for a in page.data
                 if a.type in ASSET_TYPES
             ],
             "next_cursor": page.next_cursor,
         }
+
+    async def labels(self, user: str) -> dict[str, Any]:
+        """The organization's label names, A to Z, each once."""
+        async with self.factory.session(user) as client:
+            names = [label.name async for label in client.labels.list(limit=PAGE_SIZE)]
+        unique = {name.casefold(): name for name in reversed(names)}
+        return {"labels": sorted(unique.values(), key=str.casefold)}
 
     async def asset(self, user: str, asset_id: str) -> dict[str, Any]:
         async with self.factory.session(user) as client:
@@ -172,3 +194,4 @@ class LibraryPickers:
 
     def forget(self, user: str) -> None:
         self._projects.forget(user)
+        self.previews.forget(user)

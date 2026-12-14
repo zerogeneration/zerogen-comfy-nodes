@@ -55,6 +55,7 @@ const CSS = `
 .zg-kv{display:grid;grid-template-columns:110px 1fr;gap:6px 12px;align-items:center}
 .zg-kv>span:nth-child(odd){color:#9a9aa3}
 .zg-dialog.grid{width:800px}
+.zg-body.zg-native.grid{width:780px}
 .zg-tag{font-size:11.5px;color:#f3d28a;text-align:right}
 .zg-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px;max-height:56vh;overflow:auto;padding:3px}
 .zg-tile{display:flex;flex-direction:column;gap:5px;min-width:0;text-align:left;background:#26262b;border:1px solid #34343a;border-radius:10px;padding:6px;color:#e6e6e6;cursor:pointer;font:inherit}
@@ -559,49 +560,59 @@ function nodeProject(node, projectName) {
   return String(node.widgets?.find((w) => w.name === projectName)?.value ?? "").trim();
 }
 
-function pickerList(label) {
-  return h("div", { class: "zg-list", role: "listbox", "aria-label": label }, h("div", { class: "zg-muted" }, "Reading your Library…"));
-}
-
 function pickerFailed(list, e) {
   list.replaceChildren(h("div", { class: "zg-card zg-error" }, e.message));
   if (e.code === "not_signed_in") list.append(h("div", {}, h("button", { class: "zg-btn", onclick: () => openAccount() }, "Open the ZeroGen account")));
 }
 
 // The asset picker fills Load Asset's STRING asset_id (library.py), searching the Library a page at a
-// time, as a grid of previews. Names and labels are untrusted, so they're only ever text. Preview
-// URLs are signed and expire: they live in this dialog only, never in a widget, log or workflow.
+// time, as a grid of previews. Names and labels are untrusted, so they're only ever text. Previews
+// come through the pack (previews.py) by a path that expires; no signed URL reaches the page.
 const ASSET_PICKER = "zerogen_asset_picker"; // library.ASSET_PICKER
+const PREVIEW_ROUTE = "/zerogen/preview/"; // previews.ROUTE
 const SEARCH_DELAY_MS = 300;
 const PREVIEW_EARLY_MS = 15000; // re-read a page this long before its previews expire
 
-// A preview URL the picker may load: the API's signed storage URLs, or the stub's on this ComfyUI.
-function previewUrl(url) {
-  if (typeof url !== "string") return null;
-  if (url.startsWith("/zerogen/stub/preview/")) return api.apiURL(url);
-  return url.startsWith("https://") ? url : null;
+// Reads each preview once, with the ComfyUI user's header, which the pack checks, and shows it from
+// a blob URL that's revoked when the dialog closes.
+function previewLoader(dialog) {
+  const loaded = new Map();
+  dialog.onClose.push(() => { for (const url of loaded.values()) url.then((u) => u && URL.revokeObjectURL(u)); });
+  return (path) => {
+    if (typeof path !== "string" || !path.startsWith(PREVIEW_ROUTE)) return Promise.resolve(null);
+    if (!loaded.has(path)) {
+      loaded.set(path, api.fetchApi(path).then(async (response) => {
+        if (!response.ok) throw new Error(`The preview answered ${response.status}.`);
+        return URL.createObjectURL(await response.blob());
+      }));
+    }
+    return loaded.get(path);
+  };
 }
 
-function assetThumb(a, onFail) {
+function assetThumb(a, load, onFail) {
   const thumb = h("div", { class: "zg-thumb" }, h("span", {}, a.type));
-  const image = previewUrl(a.preview?.image_512_url);
-  if (image) {
-    const img = h("img", { alt: "", loading: "lazy", decoding: "async", draggable: "false" });
-    img.addEventListener("error", () => { img.remove(); onFail(); }, { once: true });
-    img.src = image;
+  load(a.preview?.image_512_url).then((url) => {
+    if (!url) return;
+    const img = h("img", { alt: "", decoding: "async", draggable: "false" });
+    img.addEventListener("error", () => img.remove(), { once: true });
+    img.src = url;
     thumb.append(img);
-  }
-  const video = a.type === "video" ? previewUrl(a.preview?.video_url) : null;
+  }, onFail);
+  const video = a.type === "video" ? a.preview?.video_url : null;
   if (video) {
     thumb.zerogenPlay = (on) => {
       thumb.querySelector("video")?.remove();
       if (!on) return;
       const player = h("video", { loop: true, playsinline: true, preload: "auto", "aria-hidden": "true" });
       player.muted = true;
-      player.src = video;
-      player.addEventListener("error", () => player.remove(), { once: true });
       thumb.append(player);
-      player.play().catch(() => {});
+      load(video).then((url) => {
+        if (!url || !player.isConnected) return;
+        player.addEventListener("error", () => player.remove(), { once: true });
+        player.src = url;
+        player.play().catch(() => {});
+      }, () => player.remove());
     };
   }
   return thumb;
@@ -609,8 +620,8 @@ function assetThumb(a, onFail) {
 
 async function openAssetPicker(node, widget) {
   open?.close();
-  const dialog = (open = modal("Pick a ZeroGen asset", { wide: true }));
-  dialog.body.parentElement.classList.add("grid");
+  const dialog = (open = modal("Pick a ZeroGen asset", { size: "grid" }));
+  const preview = previewLoader(dialog);
   const search = h("input", { class: "zg-input", placeholder: "Search names", "aria-label": "Search assets", spellcheck: "false" });
   const type = h("select", { class: "zg-input", style: "flex:none;width:110px", "aria-label": "Type" },
     h("option", { value: "" }, "Any type"), h("option", { value: "image" }, "Images"), h("option", { value: "video" }, "Videos"), h("option", { value: "audio" }, "Audio"));
@@ -620,7 +631,7 @@ async function openAssetPicker(node, widget) {
   const note = h("div", { class: "zg-muted" });
   const more = h("button", { class: "zg-btn", hidden: true }, "More");
   dialog.body.replaceChildren(h("div", { class: "zg-row" }, search, type, project, h("label", { class: "zg-row", style: "gap:6px" }, favorite, "Favorites")), grid, h("div", { class: "zg-row" }, note, more));
-  search.focus();
+  dialog.shown.then(() => search.focus());
   const names = {};
   loadProjects().then((projects) => {
     for (const p of projects) { names[p.id] = p.name; project.append(h("option", { value: p.id }, p.name)); }
@@ -647,7 +658,7 @@ async function openAssetPicker(node, widget) {
     return n > 0 ? n : Math.max(all.length, 1);
   };
   const tile = (a, page) => {
-    const thumb = assetThumb(a, () => reread(page));
+    const thumb = assetThumb(a, preview, () => reread(page));
     const detail = [a.id, names[a.project_id], ...a.labels].filter(Boolean).join(" · ");
     const el = h("button", { class: `zg-tile${a.id === current ? " sel" : ""}`, role: "option", "aria-selected": a.id === current ? "true" : "false", title: detail, tabindex: "-1", onclick: () => choose(a) },
       thumb,
@@ -738,6 +749,34 @@ function assetName(id) {
   return assetNames.get(id);
 }
 
+// The labels picker checks the organization's labels by name into a STRING of names separated by
+// commas, matched ignoring case, as the node matches them. A pick keeps the menu open for the next.
+// A typed name the organization doesn't have stays, and the node says so when it runs.
+const LABELS_PICKER = "zerogen_labels_picker"; // library.LABELS_PICKER
+
+async function openLabelsPicker(node, widget, at) {
+  const names = () => String(widget.value ?? "").split(",").map((n) => n.trim()).filter(Boolean);
+  const has = (name) => names().some((n) => n.toLowerCase() === name.toLowerCase());
+  const text = (name) => `${has(name) ? "☑" : "☐"} ${name}`;
+  const rows = await menuRows(async () => (await call("/zerogen/labels")).labels.map((name) => ({ text: text(name), name })));
+  nativeMenu(rows, at, (row, entry) => {
+    if (row.account) return openAccount();
+    const kept = names().filter((n) => n.toLowerCase() !== row.name.toLowerCase());
+    setValue(node, widget, (has(row.name) ? kept : [...kept, row.name]).join(", "));
+    entry.textContent = text(row.name);
+    return true;
+  });
+}
+
+// What a pack node outputs, as far as the front end knows, for the quote: Load Asset's picked ID,
+// unless its asset socket is wired, else the IDs from the node's last executed message.
+function knownAssets(graph, id) {
+  const node = graph?.getNodeById(id);
+  const wired = node?.inputs?.some((input) => input.name === "asset" && input.link != null);
+  const picked = wired ? "" : String(node?.zerogenAssets?.[0]?.widget.value ?? "").trim();
+  return picked ? [picked] : lastAssets.get(String(id));
+}
+
 const labelled = new Set();
 
 function addLibraryPickers(nodeType, nodeData) {
@@ -745,7 +784,8 @@ function addLibraryPickers(nodeType, nodeData) {
   const projects = Object.entries(inputs).filter(([, spec]) => spec?.[1]?.[PROJECT_PICKER]).map(([name]) => name);
   const folders = Object.entries(inputs).filter(([, spec]) => spec?.[1]?.[FOLDER_PICKER]).map(([name, spec]) => [name, spec[1][FOLDER_PICKER]]);
   const assets = Object.entries(inputs).filter(([, spec]) => spec?.[1]?.[ASSET_PICKER]).map(([name]) => name);
-  if (!projects.length && !folders.length && !assets.length) return;
+  const labels = Object.entries(inputs).filter(([, spec]) => spec?.[1]?.[LABELS_PICKER]).map(([name]) => name);
+  if (!projects.length && !folders.length && !assets.length && !labels.length) return;
   const created = nodeType.prototype.onNodeCreated;
   const removed = nodeType.prototype.onRemoved;
   nodeType.prototype.onNodeCreated = function () {
@@ -766,6 +806,11 @@ function addLibraryPickers(nodeType, nodeData) {
     for (const name of assets) {
       const widget = this.widgets?.find((w) => w.name === name);
       if (widget) this.zerogenAssets.push({ widget, button: addButtonAfter(this, widget, "Pick asset…", () => openAssetPicker(this, widget)) });
+    }
+    for (const name of labels) {
+      const widget = this.widgets?.find((w) => w.name === name);
+      if (!widget) continue;
+      const button = addButtonAfter(this, widget, "Pick labels…", (v, c, n, p, event) => openLabelsPicker(this, widget, menuPoint(this, button, event)));
     }
     labelled.add(this);
     return result;
@@ -883,7 +928,7 @@ function quoteInputs(node) {
     if (!into) continue;
     const link = sourceLink(node.graph ?? app.graph, into);
     if (link?.type !== ASSET_TYPE) { pending = "upload"; continue; }
-    const ids = lastAssets.get(String(link.origin_id));
+    const ids = knownAssets(node.graph ?? app.graph, link.origin_id);
     if (ids?.length) inputs[role] = ids;
     else pending ??= "run";
   }

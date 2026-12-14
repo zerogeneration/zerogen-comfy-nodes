@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import logging
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
@@ -46,6 +47,7 @@ def serve(account: Account, scenario: Scenario) -> None:
             request_user=request_user,
             warnings=lambda request: ["a warning"],
         )
+        account.on_change += [context.models.forget, context.quotes.forget, context.library.forget]
         add_routes(routes, context)
         app = web.Application()
         app.add_routes(routes)
@@ -341,37 +343,53 @@ def test_the_asset_picker(account: Account, stub: StubApi) -> None:
         named = await body(await client.get(f"/zerogen/asset?id={clip}"))
         assert named["name"] == "hero clip.mp4"
         assert (await client.get("/zerogen/asset?id=../x")).status == 400
+        labels = await body(await client.get("/zerogen/labels"))
+        assert labels == {"labels": ["approved", "needs-review"]}  # this organization's
 
     serve(account, scenario)
 
 
-def test_the_asset_picker_passes_previews_through(account: Account, stub: StubApi) -> None:
+def test_the_asset_picker_s_previews_come_through_the_pack(
+    account: Account, stub: StubApi, caplog: pytest.LogCaptureFixture
+) -> None:
     async def scenario(client: TestClient) -> None:
         await client.post("/zerogen/key", json={"api_key": LIVE_KEY})
         stub.add_asset("voice.mp3", "audio/mpeg", data=b"ID3")
         stub.add_asset("draft.png", previewed=False)
         stub.add_asset("clip.mp4", "video/mp4")
         stub.add_asset("still.png")
-        listed = (await body(await client.get("/zerogen/assets")))["assets"]
+        page = await client.get("/zerogen/assets")
+        assert "signature" not in await page.text()  # no signed URL reaches the browser
+        listed = (await body(page))["assets"]
         by_name = {a["name"]: a["preview"] for a in listed}
         assert by_name["voice.mp3"] is None and by_name["draft.png"] is None
         still, clip = by_name["still.png"], by_name["clip.mp4"]
         assert still["video_url"] is None and clip["video_url"]
-        image = await client.get(still["image_512_url"])
+        assert still["image_512_url"].startswith("/zerogen/preview/")
+        with caplog.at_level(logging.INFO, logger="httpx"):
+            image = await client.get(still["image_512_url"])
         assert image.status == 200 and image.content_type == "image/png"
+        assert "no-store" in image.headers["Cache-Control"]
+        logged = [r.getMessage() for r in caplog.records if r.name == "httpx"]
+        assert logged and not any("signature" in line for line in logged)
         assert (await client.get(still["image_96_url"])).status == 200
         video = await client.get(clip["video_url"])
         assert video.status == 200 and video.content_type == "video/mp4"
-        assert "no-store" in video.headers["Cache-Control"]
-        assert (await client.get(still["image_512_url"].replace("512", "1024"))).status == 403
-        # A preview URL stops loading once it expires; reading the asset again gives a fresh one.
+        # Only the user whose search listed it, and only what was listed.
+        bob = {"comfy-user": "bob_2"}
+        assert (await client.get(still["image_512_url"], headers=bob)).status == 404
+        assert (await client.get("/zerogen/preview/made-up")).status == 404
+        # A preview stops loading once it expires; reading the asset again gives a fresh one.
         stub.preview_seconds = -1
         expired = (await body(await client.get("/zerogen/assets?q=still")))["assets"][0]
-        assert (await client.get(expired["preview"]["image_512_url"])).status == 403
+        assert (await client.get(expired["preview"]["image_512_url"])).status == 404
         stub.preview_seconds = 300
         fresh = (await body(await client.get("/zerogen/assets?q=still")))["assets"][0]
         assert (await client.get(fresh["preview"]["image_512_url"])).status == 200
         named = await body(await client.get("/zerogen/asset?id=" + listed[0]["id"]))
-        assert "preview" not in named  # only the picker's grid gets preview URLs
+        assert "preview" not in named  # only the picker's grid gets previews
+        # Signing out ends them.
+        await client.post("/zerogen/signout", json={})
+        assert (await client.get(fresh["preview"]["image_512_url"])).status == 404
 
     serve(account, scenario)
