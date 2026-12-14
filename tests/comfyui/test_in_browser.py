@@ -213,6 +213,21 @@ def _press_button(page: Any, node: int, name: str, opens: Any) -> None:
     opens.wait_for(timeout=1)
 
 
+def _menu(page: Any) -> Any:
+    """ComfyUI's list menu, which the pack's pickers open (`nativeMenu`)."""
+    return page.locator(".litecontextmenu").last
+
+
+def _entry(page: Any, text: str) -> Any:
+    return _menu(page).locator(".litemenu-entry", has_text=re.compile(text))
+
+
+def _quote(page: Any, node: int, text: str) -> None:
+    page.wait_for_function(
+        "([id, t]) => zg.node(id).zerogenQuote.text === t", arg=[node, text], timeout=10_000
+    )
+
+
 def _queue(page: Any) -> dict[str, Any]:
     """Presses Run and waits for the prompt to end; returns how it ended."""
     before = page.evaluate("() => zg.ended.length")
@@ -279,15 +294,56 @@ def test_the_pack_nodes_appear(page: Any) -> None:
 
 def test_the_model_picker_fills_the_model_id(page: Any) -> None:
     image = _add(page, "ZeroGenImage", (80, 160), prompt="a lighthouse at dusk")
-    search = page.get_by_role("textbox", name="Search models")
-    _press_button(page, image, "Pick model…", search)
-    page.get_by_role("listbox", name="Models").get_by_role("option").first.wait_for()
-    search.fill("still-1/generate")
-    search.press("Enter")
+    _press_button(page, image, "Pick model…", _menu(page))
+    assert _entry(page, "^Still 1 Edit · edit$").count() == 1
+    _entry(page, "^Still 1 · generate$").click()
     assert _value(page, image, "model_id") == MODEL
-    page.wait_for_function(
-        "(id) => zg.node(id).zerogenQuote.text === 'Test: no charge'", arg=image, timeout=10_000
+    _quote(page, image, "Test: no charge")
+    _clear(page)
+
+
+def test_the_labels_picker_checks_names_into_the_labels(page: Any) -> None:
+    find = _add(page, "ZeroGenFindAssets", (80, 160), labels="hero")
+    _press_button(page, find, "Pick labels…", _menu(page))
+    _entry(page, "^☐ approved$").click()  # the menu stays open for the next
+    _entry(page, "^☐ needs-review$").click()
+    assert _value(page, find, "labels") == "hero, approved, needs-review"
+    _entry(page, "^☑ approved$").click()
+    assert _value(page, find, "labels") == "hero, needs-review"
+    page.evaluate("() => LiteGraph.closeAllContextMenus(window)")
+    _clear(page)
+
+
+def test_a_quote_prices_assets_from_another_pack_node(page: Any) -> None:
+    """Library assets need no upload, so a link from another pack node's assets is priced by
+    their IDs once known; local media is priced when the node runs."""
+    _clear(page)
+    image = _add(page, "ZeroGenImage", (80, 160), model_id=MODEL, prompt="a harbour")
+    video = _add(
+        page,
+        "ZeroGenVideo",
+        (520, 160),
+        model_id="stub/motion-1/image-to-video",
+        prompt="waves",
+        duration_seconds=1,
     )
+    _connect(page, image, "assets", video, "start_frame")
+    _quote(page, video, "Priced when run: an input node hasn't run yet")
+    # A picked Load Asset names its asset before it runs.
+    load = _add(page, "ZeroGenLoadAsset", (80, 640), asset_id="asset_quoted")
+    edit = _add(page, "ZeroGenImage", (520, 640), model_id="stub/still-1/edit", prompt="crop")
+    _connect(page, load, "asset", edit, "source")
+    _quote(page, edit, "Test: no charge")
+    # Local media is uploaded only when the node runs.
+    empty = _add(page, "EmptyImage", (80, 1000))
+    _connect(page, empty, 0, edit, "source")
+    _quote(page, edit, "Priced when run: its inputs aren't uploaded yet")
+    page.evaluate("(id) => zg.node(id).graph.remove(zg.node(id))", load)
+    page.evaluate("(id) => zg.node(id).graph.remove(zg.node(id))", edit)
+    page.evaluate("(id) => zg.node(id).graph.remove(zg.node(id))", empty)
+    # Once the image has run, the video is priced with its asset as the start frame.
+    _queue(page)
+    _quote(page, video, "Test: no charge")
     _clear(page)
 
 
