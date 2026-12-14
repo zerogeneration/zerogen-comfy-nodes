@@ -153,13 +153,19 @@ def test_a_node_whose_sign_in_ended_says_it_s_signed_out(
     getattr(stub, ending)()
     clients = PromptClients(factory)
 
+    shown: list[str] = []
+
     async def node() -> None:
         async with clients.lease("prompt-1", "default") as client:
-            await client.me()
+            try:
+                await client.me()
+            except Exception as error:
+                shown.append(str(error))  # a node's line says the error inside its lease
+                raise
 
-    with pytest.raises(SignedOut) as ended:
+    with pytest.raises(SignedOut):
         asyncio.run(node())
-    assert str(ended.value) == (
+    assert shown == [
         "Signed out of ZeroGen. Open the ZeroGen account dialog in ComfyUI and sign in again."
-    )
+    ]
     assert clients.open_count() == 0

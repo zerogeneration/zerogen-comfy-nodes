@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import weakref
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -53,15 +53,18 @@ def _ended(error: BaseException) -> bool:
     return isinstance(error, LoginError) and error.code == "login_ended"
 
 
-@contextlib.contextmanager
-def _signed_out() -> Iterator[None]:
-    """Raises `SignedOut` in place of an error that means the sign-in ended."""
-    try:
-        yield
-    except (ZeroGenError, LoginError) as error:
-        if _ended(error):
-            raise SignedOut() from error
-        raise
+class _Client(AsyncZeroGen):
+    """An `AsyncZeroGen` that raises `SignedOut` for an error that means the sign-in ended, as
+    the request fails, so every caller and every line that shows the error sees it. Every
+    `/v1` request, and the refresh before it, goes through the SDK's `_request`."""
+
+    async def _request(self, *args: Any, **kwargs: Any) -> Any:
+        try:
+            return await super()._request(*args, **kwargs)
+        except (ZeroGenError, LoginError) as error:
+            if _ended(error):
+                raise SignedOut() from error
+            raise
 
 
 class ClientFactory:
@@ -100,7 +103,7 @@ class ClientFactory:
             raise NotSignedIn()
         http = self.backend.async_http()
         try:
-            client = AsyncZeroGen(http_client=http, **options)
+            client = _Client(http_client=http, **options)
         except ValueError:  # the stored sign-in went away since `kind` looked
             raise NotSignedIn() from None
         _HTTP[client] = http
@@ -115,8 +118,7 @@ class ClientFactory:
             self.new, user, api_key=api_key, chosen_organization=chosen_organization
         )
         try:
-            with _signed_out():
-                yield client
+            yield client
         finally:
             await close(client)
 
@@ -157,8 +159,7 @@ class PromptClients:
         key = (prompt_id, user)
         shared = await self._acquire(key)
         try:
-            with _signed_out():
-                yield shared.ready.result()
+            yield shared.ready.result()
         finally:
             # Under an interrupt this runs as the task is cancelled; shield the close so the
             # client isn't left half open.
