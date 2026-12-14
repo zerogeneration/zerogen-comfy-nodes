@@ -18,12 +18,15 @@ from .body import InvalidRequest, build, parse_settings, request_key
 from .catalog import UserCache
 from .clients import ClientFactory
 from .money import usd
-from .run_node import RunValues, check_values, output_fields
+from .run_node import IMAGE_ROLES, VIDEO_ROLES, RunValues, check_values, output_fields
 from .settings import Capability, Settings
 
 CACHE_SECONDS = 600
 MAX_INPUTS = 32
 ASSET_ID = re.compile(r"[A-Za-z0-9_-]{1,100}")
+
+SOCKETS = {"image": IMAGE_ROLES, "video": VIDEO_ROLES}
+"""A run node's sockets by capability, to the API's roles."""
 
 Pending = Literal["upload", "run"]
 """Why an input isn't in the quote: local media to upload, or assets from a node that hasn't
@@ -57,18 +60,18 @@ def values_from_json(body: dict[str, Any]) -> RunValues:
 
 
 def inputs_from_json(body: dict[str, Any]) -> tuple[list[tuple[str, str]], Pending | None]:
-    """The Library assets on a node's sockets, role by role, and why any other input is left
-    out. Wrong shapes are refused."""
+    """The Library assets on a node's sockets, socket by socket, and why any other input is
+    left out. Wrong shapes are refused."""
     given = body.get("inputs") or {}
     if not isinstance(given, dict):
         raise InvalidRequest("inputs", "inputs maps a role to asset IDs.")
     inputs: list[tuple[str, str]] = []
-    for role, ids in given.items():
+    for socket, ids in given.items():
         if not isinstance(ids, list) or not all(
             isinstance(i, str) and ASSET_ID.fullmatch(i) for i in ids
         ):
-            raise InvalidRequest(f"inputs.{role}", f"inputs.{role} is a list of asset IDs.")
-        inputs += [(role, asset_id) for asset_id in ids]
+            raise InvalidRequest(f"inputs.{socket}", f"inputs.{socket} is a list of asset IDs.")
+        inputs += [(socket, asset_id) for asset_id in ids]
     if len(inputs) > MAX_INPUTS:
         raise InvalidRequest("inputs", f"A quote takes at most {MAX_INPUTS} inputs.")
     pending = body.get("pending")
@@ -102,10 +105,14 @@ class QuoteBook:
         checked = check_values(values)
         if checked is not True:
             raise InvalidRequest("values", str(checked))
+        roles = SOCKETS[capability]
+        for socket, _ in inputs or ():
+            if socket not in roles:
+                raise InvalidRequest(f"inputs.{socket}", f"The {capability} node has no {socket}.")
         body = build(
             model=values.model_id,
             prompt=values.prompt or None,
-            inputs=inputs or (),
+            inputs=[(roles[socket], asset_id) for socket, asset_id in inputs or ()],
             output=output_fields(values),
             settings=parse_settings(values.settings),
         )

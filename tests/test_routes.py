@@ -226,6 +226,23 @@ def test_a_video_quote_prices_the_duration_against_the_video_cap(account: Accoun
     serve(account, scenario)
 
 
+def test_a_video_quote_prices_a_start_frame_by_its_asset(account: Account) -> None:
+    async def scenario(client: TestClient) -> None:
+        await client.post("/zerogen/key", json={"api_key": LIVE_KEY})
+        video = {"capability": "video", "model_id": "stub/motion-1/image-to-video", "prompt": "a"}
+        waiting = await client.post("/zerogen/quote", json={**video, "pending": "run"})
+        assert (await body(waiting))["text"] == "Priced when run: an input node hasn't run yet"
+        known = {**video, "inputs": {"start_frame": ["asset_frame"]}}
+        assert (await body(await client.post("/zerogen/quote", json=known)))["text"].startswith(
+            "Quote $"
+        )
+        wrong = {**video, "inputs": {"source": ["asset_frame"]}}
+        refused = await client.post("/zerogen/quote", json=wrong)
+        assert refused.status == 400 and (await body(refused))["error"]["param"] == "inputs.source"
+
+    serve(account, scenario)
+
+
 def test_a_test_credential_quotes_nothing_charged(account: Account) -> None:
     async def scenario(client: TestClient) -> None:
         await client.post("/zerogen/key", json={"api_key": TEST_KEY})

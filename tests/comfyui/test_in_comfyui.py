@@ -460,6 +460,7 @@ def test_a_video_run_decodes_and_a_local_video_feeds_one(comfy: Comfy) -> None:
         (preview,) = done["outputs"][node]["images"]
         assert preview["type"] == "temp" and preview["subfolder"] == "zerogen"
         assert preview["filename"].endswith(".mp4")
+        assert len(done["outputs"][node]["zerogen_assets"]) == 1
     assert len(done["outputs"]["7"]["images"]) == 8  # the stub's one second at 8 frames a second
     refused = _run(comfy, jade, {"1": _video("stub/motion-1/image-to-video", "no frame")})
     assert refused["status"]["status_str"] == "error"

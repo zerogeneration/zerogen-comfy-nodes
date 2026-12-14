@@ -317,7 +317,12 @@ class ZeroGenVideo(io.ComfyNode):
             ui.SavedResult(path.name, host.TEMP_SUBFOLDER, io.FolderType.temp)
             for path in result.files
         ]
-        return io.NodeOutput(videos, result.assets, result.info, ui=ui.PreviewVideo(previews))
+        return io.NodeOutput(
+            videos,
+            result.assets,
+            result.info,
+            ui=with_assets(ui.PreviewVideo(previews), result.assets),
+        )
 
 
 NODES = [ZeroGenImage, ZeroGenVideo]
