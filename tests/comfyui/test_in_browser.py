@@ -215,6 +215,9 @@ def _press_button(page: Any, node: int, name: str, opens: Any) -> None:
     opens.wait_for(timeout=1)
 
 
+PICK_LISTED = "Pick from the model's lists…"
+
+
 def _menu(page: Any) -> Any:
     """ComfyUI's list menu, which the pack's pickers open (`nativeMenu`)."""
     return page.locator(".litecontextmenu").last
@@ -476,16 +479,25 @@ def test_a_model_s_widgets_follow_its_schema(page: Any) -> None:
     page.wait_for_function(disabled, arg=[image, "aspect_ratio"])
     assert page.evaluate(disabled, [image, "resolution"])
     assert not page.evaluate(disabled, [image, "count"])
-    # Still 0 takes a size from a list, which its button picks from.
+    # Still 0 lists its sizes and counts, which the one button picks from.
     assert not page.evaluate(disabled, [image, "size"])
-    assert not page.evaluate(disabled, [image, "Pick size…"])
-    _press_button(page, image, "Pick size…", _menu(page))
+    assert not page.evaluate(disabled, [image, PICK_LISTED])
+    _press_button(page, image, PICK_LISTED, _menu(page))
+    assert _entry(page, "^count: 1 ▸$").count() == 1
+    _entry(page, "^size: auto ▸$").click()
     _entry(page, "^1424x800$").click()
     assert _value(page, image, "size") == "1424x800"
+    # Still 1 lists aspect ratios and resolutions, and takes no size.
     _set(page, image, model_id="stub/still-1/generate")
     page.wait_for_function(f"(a) => !({disabled})(a)", arg=[image, "aspect_ratio"])
     assert page.evaluate(disabled, [image, "size"])
-    assert page.evaluate(disabled, [image, "Pick size…"])
+    _press_button(page, image, PICK_LISTED, _menu(page))
+    _entry(page, "^aspect_ratio: auto ▸$").click()
+    _entry(page, "^16:9$").click()
+    assert _value(page, image, "aspect_ratio") == "16:9"
+    # A model whose lists aren't known leaves every widget free text.
+    _set(page, image, model_id="stub/unknown-1/generate")
+    page.wait_for_function(disabled, arg=[image, PICK_LISTED])
 
 
 def test_load_asset_and_find_assets_return_a_stub_asset(page: Any) -> None:
@@ -597,6 +609,16 @@ def test_the_model_menu_and_the_dialog_work_with_vue_nodes(page: Any) -> None:
         button.first.click()
         _entry(page, "^Still 1 · generate$").click()
         assert _value(page, image, "model_id") == MODEL
+        listed = page.get_by_role("button", name=PICK_LISTED)
+        page.wait_for_function(
+            "(n) => [...document.querySelectorAll('button')].some((b) =>"
+            " b.textContent.includes(n) && !b.disabled)",
+            arg=PICK_LISTED,
+        )
+        listed.first.click()
+        _entry(page, "^resolution: auto ▸$").click()
+        _entry(page, "^2K$").click()
+        assert _value(page, image, "resolution") == "2K"
         page.evaluate("() => app.extensionManager.command.execute('zerogen.settings')")
         body = page.locator(".zg-body.zg-native")
         body.wait_for()

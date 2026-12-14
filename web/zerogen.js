@@ -1049,7 +1049,7 @@ function specTooltip(node, name) {
 
 function applyFields(node, model) {
   node.zerogenModel = model;
-  if (node.zerogenSizeButton) node.zerogenSizeButton.disabled = !model?.fields?.size?.options;
+  if (node.zerogenFieldButton) node.zerogenFieldButton.disabled = listedFields(node).length === 0;
   for (const name of FIELD_WIDGETS) {
     const widget = node.widgets?.find((w) => w.name === name);
     if (!widget) continue;
@@ -1064,29 +1064,45 @@ function applyFields(node, model) {
   node.setDirtyCanvas?.(true, true);
 }
 
-// The size widget takes any size the model's schema allows. For a model that lists its sizes,
-// the button beside it picks one from that list.
-function addSizePicker(nodeType, nodeData) {
+// The common widgets stay free text (or numbers), so a saved value loads and a wired one works.
+// For a model that lists a widget's values, one button beside them picks from those lists: a
+// menu of the widgets that have one, then that widget's values (straight to the values when only
+// one widget has a list).
+function addFieldPicker(nodeType, nodeData) {
   const inputs = { ...nodeData.input?.required, ...nodeData.input?.optional };
-  if (!inputs.size || !inputs.model_id?.[1]?.[PICKER]) return;
+  if (!FIELD_WIDGETS.some((name) => inputs[name]) || !inputs.model_id?.[1]?.[PICKER]) return;
   const created = nodeType.prototype.onNodeCreated;
   nodeType.prototype.onNodeCreated = function () {
     const result = created?.apply(this, arguments);
-    const widget = this.widgets?.find((w) => w.name === "size");
-    if (widget) {
-      const button = addButtonAfter(this, widget, "Pick size…", (v, c, n, p, event) => openSizePicker(this, widget, menuPoint(this, button, event)));
-      this.zerogenSizeButton = button;
-      this.zerogenSizeButton.disabled = true;
+    const fields = FIELD_WIDGETS.map((name) => this.widgets?.find((w) => w.name === name)).filter(Boolean);
+    const after = fields.find((w) => w.name === "resolution") ?? fields.at(-1);
+    if (after) {
+      const button = addButtonAfter(this, after, "Pick from the model's lists…", (v, c, n, p, event) => openFieldPicker(this, menuPoint(this, button, event)));
+      button.disabled = true;
+      this.zerogenFieldButton = button;
     }
     return result;
   };
 }
 
-function openSizePicker(node, widget, at) {
-  const model = node.zerogenModel;
-  const options = model?.fields?.size?.options;
-  if (!options) return;
-  const rows = options.map((value) => ({ text: value === "auto" ? "auto (the model's default)" : value, value }));
+function listedFields(node) {
+  return FIELD_WIDGETS.map((name) => [name, node.zerogenModel?.fields?.[name]?.options, node.widgets?.find((w) => w.name === name)])
+    .filter(([, options, widget]) => options?.length && widget);
+}
+
+function openFieldPicker(node, at) {
+  const listed = listedFields(node);
+  if (listed.length === 1) return openFieldValues(node, ...listed[0], at);
+  const rows = listed.map(([name, options, widget]) => ({ text: `${name}: ${widget.value} ▸`, field: [name, options, widget] }));
+  nativeMenu(rows, at, (row) => { setTimeout(() => openFieldValues(node, ...row.field, at)); });
+}
+
+function openFieldValues(node, name, options, widget, at) {
+  const numeric = typeof widget.value === "number";
+  const rows = options.map((value) => ({
+    text: `${value === "auto" ? "auto (the model's default)" : value}${String(value) === String(widget.value) ? " ✓" : ""}`,
+    value: numeric ? Number(value) : String(value),
+  }));
   nativeMenu(rows, at, (row) => setValue(node, widget, row.value));
 }
 
@@ -1153,7 +1169,7 @@ app.registerExtension({
     if (nodeData.category?.startsWith("ZeroGen")) keepWidgetValuesInOrder(nodeType);
     addModelPickers(nodeType, nodeData);
     addLibraryPickers(nodeType, nodeData);
-    addSizePicker(nodeType, nodeData);
+    addFieldPicker(nodeType, nodeData);
     addQuoteLine(nodeType, nodeData);
     addStatusLine(nodeType, nodeData); // after the quote, whose state it shows
   },
