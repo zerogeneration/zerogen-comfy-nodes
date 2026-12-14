@@ -39,7 +39,8 @@ const CSS = `
 .zg-body a{color:#a996ff}
 .zg-error{color:#ffb3b6}
 .zg-warn{border-color:#8a6a1c;color:#f3d28a}
-.zg-form{display:grid;grid-template-columns:150px 1fr;gap:10px 12px;align-items:center}
+.zg-form{display:grid;grid-template-columns:150px 1fr;gap:10px 12px;align-items:start}
+.zg-form>label{padding-top:8px}
 .zg-btn{background:#2c2c33;border:1px solid #44444c;color:#eee;border-radius:8px;padding:8px 14px;font-size:13.5px;cursor:pointer}
 .zg-btn.primary{background:#7c5cff;border-color:#7c5cff;color:#fff;font-weight:600}
 .zg-row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
