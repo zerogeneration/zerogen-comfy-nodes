@@ -11,6 +11,7 @@ never pixels.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import time
@@ -521,6 +522,45 @@ def test_load_asset_and_find_assets_return_a_stub_asset(page: Any) -> None:
     assert page.evaluate("(id) => zg.executed[String(id)]?.images?.length", load) == 1
     assert page.evaluate("(id) => zg.executed[String(id)]?.images?.length", preview) == 1
     page.wait_for_function("(id) => zg.node(id).imgs?.length === 1", arg=preview)
+
+
+def test_the_asset_picker_shows_previews_and_picks_with_the_keyboard(page: Any) -> None:
+    _clear(page)
+    load = _add(page, "ZeroGenLoadAsset", (480, 160))
+    search = page.get_by_role("textbox", name="Search assets")
+    _press_button(page, load, "Pick asset…", search)
+    search.fill("Stub")  # the assets a stub-backed ComfyUI starts with, newest first
+    names = "Stub harbour.png|Stub waves.mp4|Stub draft.png|Stub voice.mp3"
+    page.wait_for_function(
+        "(names) => [...document.querySelectorAll('[role=listbox] [role=option]')]"
+        ".map((t) => t.querySelector('.zg-tile-name').textContent).join('|') === names",
+        arg=names,
+    )
+    # The image and the video show their previews; the image without one and the audio don't.
+    page.wait_for_function(
+        "() => [...document.querySelectorAll('[role=option]')].slice(0, 2)"
+        ".every((t) => t.querySelector('img')?.complete && t.querySelector('img').naturalWidth)"
+    )
+    shown = page.evaluate(
+        "() => [...document.querySelectorAll('[role=option]')].map((t) => !!t.querySelector('img'))"
+    )
+    assert shown == [True, True, False, False]
+    # Into the grid from the search, across it, and Enter picks.
+    search.press("ArrowDown")
+    page.keyboard.press("End")
+    page.keyboard.press("Home")
+    page.keyboard.press("ArrowRight")
+    focused = page.evaluate(
+        "() => [document.activeElement.querySelector('.zg-tile-name')?.textContent,"
+        " document.activeElement.title.split(' · ')[0],"
+        " document.activeElement.matches(':focus-visible')]"
+    )
+    assert focused[0] == "Stub waves.mp4" and focused[1].startswith("asset_") and focused[2]
+    page.keyboard.press("Enter")
+    page.get_by_role("listbox", name="Assets").wait_for(state="detached")
+    assert _value(page, load, "asset_id") == focused[1]
+    # The previews' signed URLs stay in the dialog, out of the workflow.
+    assert "/zerogen/stub/preview" not in json.dumps(page.evaluate("() => app.graph.serialize()"))
 
 
 def _declared(comfy: Comfy) -> dict[str, Any]:
