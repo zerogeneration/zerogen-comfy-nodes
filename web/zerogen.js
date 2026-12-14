@@ -34,6 +34,7 @@ const CSS = `
 .zg-head h2{font-size:16px;margin:0;font-weight:600;flex:1}
 .zg-x{background:none;border:0;color:#aaa;font-size:20px;cursor:pointer}
 .zg-body{padding:18px 20px;display:flex;flex-direction:column;gap:14px;font-size:13.5px;line-height:1.45}
+.zg-body.zg-native{padding:2px 0 4px;width:480px;max-width:calc(100vw - 96px)}
 .zg-muted{color:#9a9aa3;font-size:12.5px}
 .zg-error{color:#ffb3b6}
 .zg-btn{background:#2c2c33;border:1px solid #44444c;color:#eee;border-radius:8px;padding:8px 14px;font-size:13.5px;cursor:pointer}
@@ -48,18 +49,84 @@ const CSS = `
 .zg-kv>span:nth-child(odd){color:#9a9aa3}
 `;
 
-function modal(title) {
-  const body = h("div", { class: "zg-body" });
-  const dialog = { body, onClose: [] };
+// A dialog in ComfyUI's own (extensionManager.dialog, which ComfyUI doesn't document), else in the
+// pack's overlay. `dialog.shown` resolves once the body is on the page; `size` is a class such as
+// "grid" for a wider one.
+function modal(title, { size = "" } = {}) {
+  const body = h("div", { class: `zg-body${size ? ` ${size}` : ""}` });
+  let showBody;
+  const dialog = { body, onClose: [], closed: false, shown: new Promise((resolve) => { showBody = resolve; }) };
+  const ended = () => {
+    if (dialog.closed) return;
+    dialog.closed = true;
+    dialog.onClose.forEach((f) => f());
+  };
+  const close = nativeDialog(title, body, ended, showBody, size);
+  if (close) {
+    dialog.close = () => { ended(); close(); };
+    return dialog;
+  }
   const onKey = (e) => { if (e.key === "Escape") { e.stopPropagation(); dialog.close(); } };
   const overlay = h("div", { class: "zg-overlay", onmousedown: (e) => e.target === overlay && dialog.close() },
-    h("div", { class: "zg-dialog", role: "dialog", "aria-modal": "true", "aria-label": title },
+    h("div", { class: `zg-dialog${size ? ` ${size}` : ""}`, role: "dialog", "aria-modal": "true", "aria-label": title },
       h("div", { class: "zg-head" }, h("h2", {}, title), h("button", { class: "zg-x", "aria-label": "Close", onclick: () => dialog.close() }, "×")),
       body));
-  dialog.close = () => { dialog.onClose.forEach((f) => f()); overlay.remove(); document.removeEventListener("keydown", onKey, true); };
+  dialog.close = () => { ended(); overlay.remove(); document.removeEventListener("keydown", onKey, true); };
   document.addEventListener("keydown", onKey, true);
   document.body.append(overlay);
+  showBody();
   return dialog;
+}
+
+// Shows `body` in ComfyUI's dialog and returns a function that closes it, or null when there's
+// no such dialog. The component renders nothing and puts the body beside itself once mounted. A
+// sized dialog fits its body. The key starts with "extension-", which the store would add, since
+// the closeDialog it returns looks the dialog up by the key as given.
+let dialogs = 0;
+function nativeDialog(title, body, ended, showBody, size) {
+  const service = app.extensionManager?.dialog;
+  if (typeof service?.showExtensionDialog !== "function") return null;
+  body.classList.add("zg-native");
+  const component = {
+    name: "ZeroGenDialog",
+    render: () => null,
+    mounted() { this.$el?.parentElement?.append(body); showBody(); },
+  };
+  const key = `extension-zerogen-${++dialogs}`;
+  try {
+    const props = { onClose: ended, ...(size ? { size: "fit" } : {}) };
+    const shown = service.showExtensionDialog({ key, title, component, props: {}, dialogComponentProps: props });
+    return () => shown?.closeDialog?.();
+  } catch {
+    body.classList.remove("zg-native");
+    return null;
+  }
+}
+
+// ComfyUI's own list menu, as a combo widget opens it: LiteGraph's context menu with the "dark"
+// class, which ComfyUI gives a filter box once it has more than four rows. `rows` are
+// {text, value, disabled} or null for a line; `at` is where it opens, from `menuPoint`. `onPick`
+// gets the row; returning true keeps the menu open. Row text is never markup.
+function nativeMenu(rows, at, onPick) {
+  const items = rows.map((row) => row && { content: String(row.text).replace(/</g, "‹"), disabled: !!row.disabled, row });
+  const event = new MouseEvent("click", { clientX: at.x, clientY: at.y });
+  return new LiteGraph.ContextMenu(items, {
+    event,
+    className: "dark",
+    scale: Math.max(1, app.canvas?.ds?.scale ?? 1),
+    callback(item) { return item?.row && !item.row.disabled ? onPick(item.row, this) === true : false; },
+  });
+}
+
+// Where a button's menu opens: at the click, which ComfyUI passes to a button's callback, or
+// else under the button on the canvas. Read it when the click comes, before any await.
+function menuPoint(node, widget, event) {
+  const e = event?.clientX !== undefined ? event : globalThis.event;
+  if (e?.clientX !== undefined && (e.clientX || e.clientY)) return { x: e.clientX, y: e.clientY };
+  const rect = app.canvas.canvas.getBoundingClientRect();
+  const ds = app.canvas.ds;
+  const y = node.pos[1] + (widget?.last_y ?? widget?.y ?? 0) + (LiteGraph.NODE_WIDGET_HEIGHT ?? 20);
+  return { x: (node.pos[0] + 15 + ds.offset[0]) * ds.scale + rect.left, y: (y + ds.offset[1]) * ds.scale + rect.top };
 }
 
 let open = null;
