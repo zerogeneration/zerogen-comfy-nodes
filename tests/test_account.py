@@ -166,15 +166,34 @@ def test_a_key_can_t_switch_organization(account: Account) -> None:
     assert refused.value.code == "not_signed_in"
 
 
-def test_an_ended_sign_in_reads_as_signed_out_with_the_reason(
+SIGNED_OUT = {
+    "code": "signed_out",
+    "message": "Signed out of ZeroGen. "
+    "Open the ZeroGen account dialog in ComfyUI and sign in again.",
+}
+
+
+def test_a_withdrawn_sign_in_reads_as_signed_out(
     account: Account, stub: StubApi, credentials: CredentialStore
 ) -> None:
     sign_in(account)
-    stub.expire_access_tokens()
-    stub._refresh.clear()  # the person signed the app out in ZeroGen's Settings
+    stub.withdraw_sign_ins()  # the refresh fails with invalid_grant
     summary = asyncio.run(account.summary("default", fresh=True))
     assert summary["signed_in"] is False
-    assert summary["error"]["code"] == "login_ended"
+    assert summary["error"] == SIGNED_OUT
+    assert credentials.kind("default") is None  # the SDK forgets a sign-in that can't refresh
+    assert summary["credential"] is None
+
+
+def test_a_sign_in_ended_in_zerogen_reads_as_signed_out(
+    account: Account, stub: StubApi, credentials: CredentialStore
+) -> None:
+    sign_in(account)
+    stub.end_sign_ins()  # /v1 answers invalid_token, even after a refresh
+    summary = asyncio.run(account.summary("default", fresh=True))
+    assert summary["signed_in"] is False
+    assert summary["error"] == SIGNED_OUT
+    assert summary["credential"] == "signin"
 
 
 def test_an_expired_access_token_refreshes(account: Account, stub: StubApi) -> None:

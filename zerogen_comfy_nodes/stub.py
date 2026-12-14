@@ -75,6 +75,7 @@ class StubApi:
         self._refresh: dict[str, _Grant] = {}
         self._access: dict[str, _Grant] = {}
         self.revoked_refresh_tokens = 0
+        self.sign_ins_ended = False
 
     # ------------------------------------------------------------------ transport
     def transport(self) -> httpx.MockTransport:
@@ -99,6 +100,19 @@ class StubApi:
     def expire_access_tokens(self) -> None:
         """Makes every access token invalid, as if each had expired early."""
         with self._lock:
+            self._access.clear()
+
+    def end_sign_ins(self) -> None:
+        """Refuses every sign-in's access tokens on `/v1`, fresh ones too, while the sign-in
+        server still refreshes them, as after ZeroGen signs a person out."""
+        with self._lock:
+            self.sign_ins_ended = True
+
+    def withdraw_sign_ins(self) -> None:
+        """Refuses every refresh and expires every access token, as once WorkOS withdraws the
+        authorization."""
+        with self._lock:
+            self._refresh.clear()
             self._access.clear()
 
     def _device_by_code(self, user_code: str) -> _Device:
@@ -128,7 +142,7 @@ class StubApi:
                 "app": None,
             }
         grant = self._access.get(token)
-        if grant is None:
+        if grant is None or self.sign_ins_ended:
             return _error(
                 401,
                 "invalid_token",

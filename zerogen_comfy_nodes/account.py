@@ -26,7 +26,7 @@ from zerogen import LoginError, ZeroGenError
 
 from . import apps
 from .backend import Backend
-from .clients import ClientFactory, NotSignedIn
+from .clients import ClientFactory, NotSignedIn, SignedOut
 from .credentials import CredentialStore
 
 log = logging.getLogger("zerogen_comfy_nodes")
@@ -134,6 +134,13 @@ class Account:
         try:
             async with self.factory.session(user) as client:
                 me = await client.me()
+        except SignedOut as ended:
+            return {
+                **base,
+                "signed_in": False,
+                "credential": await asyncio.to_thread(self.credentials.kind, user),
+                "error": {"code": "signed_out", "message": str(ended)},
+            }
         except NotSignedIn:
             return {**base, "signed_in": False, "credential": None}
         except (ZeroGenError, LoginError, zerogen.ZeroGenConnectionError) as error:

@@ -4,8 +4,9 @@ import asyncio
 
 import pytest
 
-from tests.support import TEST_KEY
-from zerogen_comfy_nodes.clients import ClientFactory, NotSignedIn, PromptClients
+from tests.support import TEST_KEY, wait_for_sign_in
+from zerogen_comfy_nodes.account import Account
+from zerogen_comfy_nodes.clients import ClientFactory, NotSignedIn, PromptClients, SignedOut
 from zerogen_comfy_nodes.credentials import CredentialStore
 from zerogen_comfy_nodes.stub import StubApi
 from zerogen_comfy_nodes.version import USER_AGENT
@@ -139,4 +140,26 @@ def test_a_node_that_ends_at_once_leaves_the_client_open_for_the_others(
         return await asyncio.gather(node(False), node(True), node(True))
 
     assert asyncio.run(main()) == [None, "org_stub", "org_stub"]
+    assert clients.open_count() == 0
+
+
+@pytest.mark.parametrize("ending", ["end_sign_ins", "withdraw_sign_ins"])
+def test_a_node_whose_sign_in_ended_says_it_s_signed_out(
+    account: Account, factory: ClientFactory, stub: StubApi, ending: str
+) -> None:
+    # end_sign_ins: /v1 answers invalid_token. withdraw_sign_ins: the refresh fails.
+    started = account.start_sign_in("default", test=True)
+    assert wait_for_sign_in(account, started["id"])["state"] == "signed_in"
+    getattr(stub, ending)()
+    clients = PromptClients(factory)
+
+    async def node() -> None:
+        async with clients.lease("prompt-1", "default") as client:
+            await client.me()
+
+    with pytest.raises(SignedOut) as ended:
+        asyncio.run(node())
+    assert str(ended.value) == (
+        "Signed out of ZeroGen. Open the ZeroGen account dialog in ComfyUI and sign in again."
+    )
     assert clients.open_count() == 0
