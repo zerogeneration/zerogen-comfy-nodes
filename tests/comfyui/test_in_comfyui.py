@@ -567,6 +567,8 @@ def test_the_library_write_nodes_are_defined(comfy: Comfy) -> None:
     assert save["input"]["required"]["folder"][1]["zerogen_folder_picker"] == "project"
     assert save["output"] == organize["output"] == ["ZEROGEN_ASSET"]
     assert organize["input"]["required"]["assets"][0] == "ZEROGEN_ASSET"
+    for node in (save, organize):
+        assert node["input"]["required"]["labels"][1]["zerogen_labels_picker"]
 
 
 def _save(media: list[Any], **inputs: Any) -> dict[str, Any]:
@@ -608,6 +610,9 @@ def test_saved_media_lands_in_the_library_organized(comfy: Comfy) -> None:
     done = _run(comfy, lena, graph, extra_pnginfo={"workflow": workflow})
     assert done["status"]["status_str"] == "success", done["status"]
     assert len(done["outputs"]["2"]["images"]) == 2
+    saved = done["outputs"]["2"]["zerogen_assets"]
+    assert len(saved) == 2 and done["outputs"]["3"]["zerogen_assets"] == saved
+    assert len(done["outputs"]["5"]["zerogen_assets"]) == 1
     with comfy.http(lena) as http:
         stills = http.get("/zerogen/assets", params={"q": "harness-still"}).json()["assets"]
         clips = http.get("/zerogen/assets", params={"q": "harness-clip"}).json()["assets"]

@@ -560,7 +560,7 @@ class ZeroGenFindAssets(io.ComfyNode):
 
 
 def _labels(tooltip: str) -> io.String.Input:
-    return io.String.Input("labels", default="", tooltip=tooltip)
+    return io.String.Input("labels", default="", tooltip=tooltip, extra_dict={LABELS_PICKER: True})
 
 
 class ZeroGenSaveToLibrary(io.ComfyNode):
@@ -638,8 +638,11 @@ class ZeroGenSaveToLibrary(io.ComfyNode):
                 session.report(error)
                 raise
             session.progress.end(saved.summary())
-        preview = ui.PreviewImage(media, cls=cls) if isinstance(media, torch.Tensor) else None
-        return io.NodeOutput(saved.assets, ui=preview)
+        if isinstance(media, torch.Tensor):
+            shown = with_assets(ui.PreviewImage(media, cls=cls), saved.assets)
+        else:
+            shown = {ASSETS_UI: [ref.id for ref in saved.assets]}
+        return io.NodeOutput(saved.assets, ui=shown)
 
 
 class ZeroGenOrganize(io.ComfyNode):
@@ -689,7 +692,7 @@ class ZeroGenOrganize(io.ComfyNode):
                 session.report(error)
                 raise
             session.progress.end(f"ZeroGen: organized {len(assets)}")
-        return io.NodeOutput(assets)
+        return io.NodeOutput(assets, ui={ASSETS_UI: [ref.id for ref in assets]})
 
 
 NODES = [
