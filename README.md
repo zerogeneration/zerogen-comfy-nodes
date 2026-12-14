@@ -20,6 +20,12 @@ which ComfyUI never serves over HTTP. They're never in a widget, a workflow or
 an image. `ZEROGEN_API_KEY` in ComfyUI's environment comes first, for every
 user; use it for headless and scripted setups.
 
+On a shared or headless ComfyUI, an API key in `ZEROGEN_API_KEY` may suit
+better than a sign-in. Anyone who can reach that ComfyUI acts as its
+signed-in person, in every organization the sign-in picked, while a key
+reaches one organization. Keys belong to a person today, since ZeroGen has no
+service accounts yet.
+
 In `--multi-user` mode each ComfyUI user has their own credential. ComfyUI's
 `comfy-user` header isn't authentication, so that attributes work among
 trusted artists; it doesn't keep them apart. Scripts that queue prompts send
