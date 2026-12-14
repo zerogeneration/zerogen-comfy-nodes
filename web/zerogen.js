@@ -36,6 +36,7 @@ const CSS = `
 .zg-body{padding:18px 20px;display:flex;flex-direction:column;gap:14px;font-size:13.5px;line-height:1.45}
 .zg-body.zg-native{padding:2px 0 4px;width:480px;max-width:calc(100vw - 96px)}
 .zg-muted{color:#9a9aa3;font-size:12.5px}
+.zg-body a{color:#a996ff}
 .zg-error{color:#ffb3b6}
 .zg-btn{background:#2c2c33;border:1px solid #44444c;color:#eee;border-radius:8px;padding:8px 14px;font-size:13.5px;cursor:pointer}
 .zg-btn.primary{background:#7c5cff;border-color:#7c5cff;color:#fff;font-weight:600}
@@ -131,6 +132,14 @@ function menuPoint(node, widget, event) {
 
 let open = null;
 
+// The docs site's home, as the web app's help menu links it. The API address isn't shown: it's a
+// setting for staging and tests (ZEROGEN_BASE_URL), not something to pick here.
+const DOCS_URL = "https://docs.zerogen.com/";
+
+function docsLink() {
+  return h("a", { href: DOCS_URL, target: "_blank", rel: "noopener" }, "ZeroGen docs");
+}
+
 async function openAccount() {
   open?.close();
   const dialog = (open = modal("ZeroGen account"));
@@ -171,12 +180,13 @@ async function openAccount() {
       account.error ? h("div", { class: "zg-card zg-error" }, account.error.message) : null,
       account.warning ? h("div", { class: "zg-card zg-error" }, account.warning.message) : null,
       account.organizations?.length ? h("div", { class: "zg-card zg-row" }, "Act in", organizationSelect(account.organizations, null)) : null,
-      account.sign_in_available ? h("div", { class: "zg-row" },
-        h("button", { class: "zg-btn primary", onclick: () => signIn(test.checked) }, "Sign in with ZeroGen"),
-        account.test_sign_in_available ? h("label", { class: "zg-row zg-muted", for: "zg-test" }, test, "Test mode: placeholder media, nothing charged") : null) : null,
-      h("div", {}, h("button", { class: "zg-btn", onclick: () => { keyBox.hidden = !keyBox.hidden; key.focus(); } }, "Use an API key instead")),
+      h("div", { class: "zg-row" },
+        account.sign_in_available ? h("button", { class: "zg-btn primary", onclick: () => signIn(test.checked) }, "Sign in with ZeroGen") : null,
+        h("button", { class: "zg-btn", onclick: () => { keyBox.hidden = !keyBox.hidden; key.focus(); } }, "Use an API key instead")),
+      account.sign_in_available && account.test_sign_in_available
+        ? h("label", { class: "zg-row zg-muted", for: "zg-test" }, test, "Test mode: placeholder media, nothing charged") : null,
       keyBox,
-      h("div", { class: "zg-muted" }, `API: ${account.api}${account.stub ? " (offline stub)" : ""}`));
+      h("div", { class: "zg-muted" }, docsLink()));
   }
 
   async function signIn(test) {
@@ -224,7 +234,7 @@ async function openAccount() {
         h("span", {}, "Mode"), h("span", {}, h("span", { class: `zg-pill ${test ? "test" : "live"}` }, test ? "TEST" : "LIVE"), " ",
           h("span", { class: "zg-muted" }, test ? "Placeholder media, nothing charged, your API sandbox only" : "Runs are charged to this organization")),
         h("span", {}, "Credential"), h("span", {}, how),
-        h("span", {}, "API"), h("span", { class: "zg-muted" }, `${account.api}${account.stub ? " (offline stub)" : ""}`)),
+        h("span", {}, "Docs"), docsLink()),
       account.warning ? h("div", { class: "zg-card zg-error" }, account.warning.message) : null,
       h("div", { class: "zg-row" },
         h("button", { class: "zg-btn", onclick: () => dialog.close() }, "Done"),
