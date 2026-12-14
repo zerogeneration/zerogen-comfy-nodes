@@ -1074,29 +1074,20 @@ function addSizePicker(nodeType, nodeData) {
     const result = created?.apply(this, arguments);
     const widget = this.widgets?.find((w) => w.name === "size");
     if (widget) {
-      this.zerogenSizeButton = addButtonAfter(this, widget, "Pick size…", () => openSizePicker(this, widget));
+      const button = addButtonAfter(this, widget, "Pick size…", (v, c, n, p, event) => openSizePicker(this, widget, menuPoint(this, button, event)));
+      this.zerogenSizeButton = button;
       this.zerogenSizeButton.disabled = true;
     }
     return result;
   };
 }
 
-function openSizePicker(node, widget) {
+function openSizePicker(node, widget, at) {
   const model = node.zerogenModel;
   const options = model?.fields?.size?.options;
   if (!options) return;
-  open?.close();
-  const dialog = (open = modal(`Pick a size for ${model.id}`));
-  dialog.onClose.push(() => { open = null; });
-  const choose = (value) => {
-    widget.value = value;
-    widget.callback?.(value);
-    node.setDirtyCanvas?.(true, true);
-    dialog.close();
-  };
-  dialog.body.replaceChildren(h("div", { class: "zg-list", role: "listbox", "aria-label": "Sizes" },
-    ...options.map((value) => h("button", { class: `zg-item${value === widget.value ? " sel" : ""}`, role: "option", "aria-selected": value === widget.value ? "true" : "false", onclick: () => choose(value) },
-      h("b", {}, value === "auto" ? "auto (the model's default)" : value)))));
+  const rows = options.map((value) => ({ text: value === "auto" ? "auto (the model's default)" : value, value }));
+  nativeMenu(rows, at, (row) => setValue(node, widget, row.value));
 }
 
 function refreshQuotes() {

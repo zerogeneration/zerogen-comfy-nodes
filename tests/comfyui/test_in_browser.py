@@ -479,8 +479,8 @@ def test_a_model_s_widgets_follow_its_schema(page: Any) -> None:
     # Still 0 takes a size from a list, which its button picks from.
     assert not page.evaluate(disabled, [image, "size"])
     assert not page.evaluate(disabled, [image, "Pick size…"])
-    _press_button(page, image, "Pick size…", page.get_by_role("option", name="1424x800"))
-    page.get_by_role("option", name="1424x800").click()
+    _press_button(page, image, "Pick size…", _menu(page))
+    _entry(page, "^1424x800$").click()
     assert _value(page, image, "size") == "1424x800"
     _set(page, image, model_id="stub/still-1/generate")
     page.wait_for_function(f"(a) => !({disabled})(a)", arg=[image, "aspect_ratio"])
@@ -545,6 +545,18 @@ def test_the_asset_picker_shows_previews_and_picks_with_the_keyboard(page: Any) 
         "() => [...document.querySelectorAll('[role=option]')].map((t) => !!t.querySelector('img'))"
     )
     assert shown == [True, True, False, False]
+    # In ComfyUI's own dialog, with each preview read through the pack, never from storage.
+    assert page.locator(".zg-body.zg-native.grid").count() == 1
+    assert page.locator(".zg-overlay").count() == 0
+    read = page.evaluate(
+        "() => performance.getEntriesByType('resource').map((e) => e.name)"
+        ".filter((n) => n.includes('preview') || n.includes('signature'))"
+    )
+    assert read and all("/zerogen/preview/" in url and "signature" not in url for url in read)
+    assert page.evaluate(
+        "() => [...document.querySelectorAll('[role=option] img')].every((i) =>"
+        " i.src.startsWith('blob:'))"
+    )
     # Into the grid from the search, across it, and Enter picks.
     search.press("ArrowDown")
     page.keyboard.press("End")
@@ -559,8 +571,40 @@ def test_the_asset_picker_shows_previews_and_picks_with_the_keyboard(page: Any) 
     page.keyboard.press("Enter")
     page.get_by_role("listbox", name="Assets").wait_for(state="detached")
     assert _value(page, load, "asset_id") == focused[1]
-    # The previews' signed URLs stay in the dialog, out of the workflow.
-    assert "/zerogen/stub/preview" not in json.dumps(page.evaluate("() => app.graph.serialize()"))
+    # The previews' paths stay in the dialog, out of the workflow.
+    saved = json.dumps(page.evaluate("() => app.graph.serialize()"))
+    assert "/zerogen/preview/" not in saved and "blob:" not in saved
+
+
+def test_the_account_opens_in_comfyui_s_dialog(page: Any) -> None:
+    page.evaluate("() => app.extensionManager.command.execute('zerogen.account')")
+    body = page.locator(".zg-body.zg-native")
+    body.wait_for()
+    body.get_by_text("nothing charged", exact=False).first.wait_for()
+    assert page.locator(".zg-overlay").count() == 0
+    page.keyboard.press("Escape")
+    body.wait_for(state="detached")
+
+
+def test_the_model_menu_and_the_dialog_work_with_vue_nodes(page: Any) -> None:
+    """ComfyUI's Vue node renderer draws a button widget as a button of its own."""
+    _clear(page)
+    page.evaluate("() => app.extensionManager.setting.set('Comfy.VueNodes.Enabled', true)")
+    try:
+        image = _add(page, "ZeroGenImage", (80, 160), prompt="a lighthouse")
+        button = page.get_by_role("button", name="Pick model…")
+        button.first.wait_for(timeout=15_000)
+        button.first.click()
+        _entry(page, "^Still 1 · generate$").click()
+        assert _value(page, image, "model_id") == MODEL
+        page.evaluate("() => app.extensionManager.command.execute('zerogen.settings')")
+        body = page.locator(".zg-body.zg-native")
+        body.wait_for()
+        page.keyboard.press("Escape")
+        body.wait_for(state="detached")
+    finally:
+        page.evaluate("() => app.extensionManager.setting.set('Comfy.VueNodes.Enabled', false)")
+        _clear(page)
 
 
 def _declared(comfy: Comfy) -> dict[str, Any]:
