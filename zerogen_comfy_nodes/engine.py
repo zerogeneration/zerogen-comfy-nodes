@@ -396,7 +396,38 @@ async def _on_cancel(
         progress.say(f"ZeroGen: couldn't cancel {run_id}; it may still finish and be charged.")
         return
     journal.status(run_id, cancelled.status)
-    progress.say(f"ZeroGen: cancelled {run_id}.")
+    progress.say(cancel_line(cancelled))
+
+
+def cancel_line(run: Any) -> str:
+    """What a cancel did, from the run the API returned: it stops a run that can stop, but a run
+    that has ended comes back unchanged, outputs a vendor already finished are kept and charged,
+    and an output a vendor won't stop keeps the run going until it's delivered and charged."""
+    status, run_id = run.status, run.id
+    if status == "cancelled":
+        if not any(output.status == "succeeded" for output in run.outputs):
+            return f"ZeroGen: cancelled {run_id}."
+        kept = f"finished outputs are kept in the Library, {_charge(run)}"
+        return f"ZeroGen: cancelled {run_id}; {kept}."
+    if status in ("succeeded", "partial"):
+        ended = f"ZeroGen: {run_id} finished before Cancel reached it"
+        return f"{ended}; {_charge(run)}, results in the Library."
+    if status in ("queued", "running"):
+        charged = " (test: nothing charged)" if run.billing.mode == "test" else " and is charged"
+        return f"ZeroGen: {run_id} couldn't be stopped; it finishes in ZeroGen{charged}."
+    if status == "failed":
+        return f"ZeroGen: {run_id} had already failed."
+    return f"ZeroGen: asked to cancel {run_id}; it's {status}."
+
+
+def _charge(run: Any) -> str:
+    """What a run that delivered outputs costs, as far as its billing says yet."""
+    billing = run.billing
+    if billing.mode == "test":
+        return "nothing charged (test)"
+    if billing.state == "charged" and billing.charged_micro_usd is not None:
+        return f"charged {usd(billing.charged_micro_usd)}"
+    return "charged"
 
 
 # ---------------------------------------------------------------------- what a node holds

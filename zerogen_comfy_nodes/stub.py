@@ -27,7 +27,7 @@ import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import parse_qs
 
 import httpx
@@ -106,6 +106,12 @@ class StubApi:
     run_cap: dict[str, int] = field(default_factory=lambda: {"test": 4, "live": 10})
     """Runs in progress an organization may have, by mode, as the API's limits."""
     retry_after: int = 1
+    cancel_finds: Literal["running", "ended", "unstoppable"] = "running"
+    """What a cancel finds a run doing, as the API's cancel can: `running` stops it, `ended` finds
+    it already ended as its outputs say, and `unstoppable` leaves it running, as an output a
+    vendor won't stop does."""
+    cancel_keeps: int = 0
+    """Outputs a vendor had already finished when a run is stopped: they're kept and charged."""
     calls: list[tuple[str, str]] = field(default_factory=list)
     """Each request's method and path, for tests. Never its headers or body."""
 
@@ -345,6 +351,7 @@ class _Run:
     ends: float
     outcomes: list[str]
     cancelled: float | None = None
+    kept: int = 0
 
     def ended(self, now: float) -> float | None:
         if self.cancelled is not None:
@@ -355,7 +362,7 @@ class _Run:
         ended = self.ended(now)
         outputs = []
         for index, outcome in enumerate(self.outcomes):
-            if self.cancelled is not None and self.cancelled < self.ends:
+            if self.cancelled is not None and self.cancelled < self.ends and index >= self.kept:
                 status = "cancelled"
             elif ended is None:
                 status = "running"
@@ -515,7 +522,11 @@ def _cancel_run(stub: StubApi, request: httpx.Request) -> Reply:
         return found
     now = time.time()
     if found.ended(now) is None:
-        found.cancelled = now
+        if stub.cancel_finds == "ended":
+            found.ends = now
+        elif stub.cancel_finds == "running":
+            found.cancelled = now
+            found.kept = stub.cancel_keeps
     return _json(found.to_json(now))
 
 

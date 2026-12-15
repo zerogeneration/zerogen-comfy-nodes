@@ -10,7 +10,7 @@ from typing import Any
 import httpx
 import pytest
 
-from tests.support import TEST_KEY
+from tests.support import LIVE_KEY, TEST_KEY
 from zerogen_comfy_nodes import engine
 from zerogen_comfy_nodes.body import request_key
 from zerogen_comfy_nodes.clients import ClientFactory
@@ -24,6 +24,7 @@ from zerogen_comfy_nodes.engine import (
     Watcher,
 )
 from zerogen_comfy_nodes.journal import Journal
+from zerogen_comfy_nodes.money import usd
 from zerogen_comfy_nodes.stub import StubApi
 
 IMAGE = {"model": "stub/still-1/generate", "prompt": "a lighthouse", "output": {"count": 2}}
@@ -174,6 +175,83 @@ def test_cancel_cancels_the_run_in_zerogen(
     # A cancelled take isn't reused: queuing again starts another.
     quick = {**IMAGE, "test": {"delaySeconds": 0}}
     assert go(factory, journal, request(quick)).run.status == "succeeded"
+
+
+def cancel_reports(
+    factory: ClientFactory, journal: Journal, stub: StubApi, body: dict[str, Any] = IMAGE
+) -> tuple[str, Any]:
+    """Cancels a run while the node waits; the node's last line, and the stub's run."""
+    cancel = Cancel()
+    lines: list[str] = []
+
+    async def press() -> None:
+        while not stub.runs:
+            await asyncio.sleep(0.01)
+        cancel.pressed = True
+
+    with pytest.raises(Interrupted):
+        go(factory, journal, request(body), cancel=cancel, lines=lines, meanwhile=press)
+    (run,) = stub.runs.values()
+    return lines[-1], run
+
+
+def live(credentials: CredentialStore, stub: StubApi) -> None:
+    credentials.store_api_key("default", LIVE_KEY)
+    stub.run_seconds = 30
+
+
+def test_cancel_says_a_stopped_run_charged_nothing(
+    factory: ClientFactory, journal: Journal, stub: StubApi, credentials: CredentialStore
+) -> None:
+    live(credentials, stub)
+    line, run = cancel_reports(factory, journal, stub)
+    assert line == f"ZeroGen: cancelled {run.id}."
+    assert journal.get(request_key(IMAGE, 1))["status"] == "cancelled"
+
+
+def test_cancel_says_finished_outputs_are_kept_and_charged(
+    factory: ClientFactory, journal: Journal, stub: StubApi, credentials: CredentialStore
+) -> None:
+    live(credentials, stub)
+    stub.cancel_keeps = 1
+    line, run = cancel_reports(factory, journal, stub)
+    charged = usd(run.price // 2)
+    assert line == (
+        f"ZeroGen: cancelled {run.id}; finished outputs are kept in the Library, charged {charged}."
+    )
+
+
+def test_cancel_says_a_run_that_had_finished_was_charged(
+    factory: ClientFactory, journal: Journal, stub: StubApi, credentials: CredentialStore
+) -> None:
+    live(credentials, stub)
+    stub.cancel_finds = "ended"
+    line, run = cancel_reports(factory, journal, stub)
+    assert line == (
+        f"ZeroGen: {run.id} finished before Cancel reached it; charged {usd(run.price)}, "
+        "results in the Library."
+    )
+    assert journal.get(request_key(IMAGE, 1))["status"] == "succeeded"
+
+
+def test_cancel_says_a_run_that_couldn_t_stop_finishes_and_is_charged(
+    factory: ClientFactory, journal: Journal, stub: StubApi, credentials: CredentialStore
+) -> None:
+    live(credentials, stub)
+    stub.cancel_finds = "unstoppable"
+    line, run = cancel_reports(factory, journal, stub)
+    assert line == f"ZeroGen: {run.id} couldn't be stopped; it finishes in ZeroGen and is charged."
+    assert run.cancelled is None
+
+
+@pytest.mark.usefixtures("signed_in")
+def test_cancel_says_a_run_had_already_failed(
+    factory: ClientFactory, journal: Journal, stub: StubApi
+) -> None:
+    stub.cancel_finds = "ended"
+    failing = {**IMAGE, "test": {"delaySeconds": 30, "outputs": ["provider_error"] * 2}}
+    line, run = cancel_reports(factory, journal, stub, failing)
+    assert line == f"ZeroGen: {run.id} had already failed."
 
 
 @pytest.mark.usefixtures("signed_in")
