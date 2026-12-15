@@ -34,7 +34,7 @@ PROJECT_PICKER = "zerogen_project_picker"
 """The key in a project input's options that gives it the project picker."""
 FOLDER_PICKER = "zerogen_folder_picker"
 """The key in a folder input's options that gives it the folder picker; its value names the
-node's project input."""
+node's project input, or is blank for a node without one, which lists the default project's."""
 ASSET_PICKER = "zerogen_asset_picker"
 """The key in an asset ID input's options that gives it the asset picker."""
 LABELS_PICKER = "zerogen_labels_picker"

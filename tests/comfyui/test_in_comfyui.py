@@ -567,6 +567,7 @@ def test_the_library_write_nodes_are_defined(comfy: Comfy) -> None:
     assert save["input"]["required"]["folder"][1]["zerogen_folder_picker"] == "project"
     assert save["output"] == organize["output"] == ["ZEROGEN_ASSET"]
     assert organize["input"]["required"]["assets"][0] == "ZEROGEN_ASSET"
+    assert organize["input"]["required"]["folder"][1]["zerogen_folder_picker"] == ""
     for node in (save, organize):
         assert node["input"]["required"]["labels"][1]["zerogen_labels_picker"]
 

@@ -664,8 +664,10 @@ class ZeroGenOrganize(io.ComfyNode):
                     default="",
                     tooltip=(
                         "A folder path, such as SH010/review, made if needed in each asset's "
-                        "project. Blank files nothing."
+                        "project. Pick folder… lists your default project's folders, else your "
+                        "organization's default project's. Blank files nothing."
                     ),
+                    extra_dict={FOLDER_PICKER: ""},
                 ),
                 io.Boolean.Input(
                     "favorite",

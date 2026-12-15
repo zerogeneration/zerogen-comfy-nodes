@@ -782,7 +782,7 @@ const labelled = new Set();
 function addLibraryPickers(nodeType, nodeData) {
   const inputs = { ...nodeData.input?.required, ...nodeData.input?.optional };
   const projects = Object.entries(inputs).filter(([, spec]) => spec?.[1]?.[PROJECT_PICKER]).map(([name]) => name);
-  const folders = Object.entries(inputs).filter(([, spec]) => spec?.[1]?.[FOLDER_PICKER]).map(([name, spec]) => [name, spec[1][FOLDER_PICKER]]);
+  const folders = Object.entries(inputs).filter(([, spec]) => spec?.[1]?.[FOLDER_PICKER] != null).map(([name, spec]) => [name, spec[1][FOLDER_PICKER]]);
   const assets = Object.entries(inputs).filter(([, spec]) => spec?.[1]?.[ASSET_PICKER]).map(([name]) => name);
   const labels = Object.entries(inputs).filter(([, spec]) => spec?.[1]?.[LABELS_PICKER]).map(([name]) => name);
   if (!projects.length && !folders.length && !assets.length && !labels.length) return;
