@@ -747,9 +747,9 @@ def test_the_settings_pick_the_default_project_and_folders(
         assert (page.locator(".zg-overlay").count() == 1) == (host == "overlay")
         folder = body.get_by_role("button", name="Unfiled")
         assert folder.is_disabled()
-        body.get_by_role("button", name="Default: the organization's (or the sandbox)").click()
+        body.get_by_role("button", name="Organization default").click()
         assert _on_top(page, _entry(page, "^Other$"))
-        assert _entry(page, "^Default project$").count() == 1
+        assert _entry(page, "^Organization default$").count() == 1
         # ComfyUI's filter box, past four rows, takes focus and the typing over the dialog.
         page.wait_for_function(
             "() => document.activeElement?.classList.contains('comfy-context-menu-filter')"
@@ -780,7 +780,8 @@ def test_the_settings_pick_the_default_project_and_folders(
         )
         # Back to the organization's project: no folder, and the inputs folder lists its folders.
         body.get_by_role("button", name="Other").click()
-        _entry(page, "^Default project$").click()
+        _entry(page, "^Organization default$").click()
+        body.get_by_role("button", name="Organization default").wait_for()
         assert body.get_by_role("button", name="Unfiled").is_disabled()
         body.get_by_role("button", name="Pick…").click()
         _entry(page, "^SH010$").click()
