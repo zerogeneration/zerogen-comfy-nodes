@@ -303,8 +303,32 @@ async function openSettings() {
     h("div", { class: "zg-muted" }, "These settings are local to this ComfyUI server."));
 }
 
+// A ZeroGen section in ComfyUI's Settings dialog. ComfyUI draws a row by calling its `type`;
+// these rows store nothing, so they never call the setter it passes. A button closes Settings
+// (which has no public close; Escape does it) and then opens the pack's own dialog.
+function settingsButton(label, command) {
+  return h("button", { class: "zg-btn", type: "button", onclick: () => {
+    (document.activeElement || document.body).dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true }));
+    setTimeout(() => app.extensionManager.command.execute(command), 250);
+  } }, label);
+}
+
+function accountSetting() {
+  const status = h("span", {}, "Checking…");
+  call("/zerogen/account").then((account) => {
+    status.textContent = account.signed_in
+      ? `Signed in to ${account.organization?.name ?? "ZeroGen"}${account.mode === "test" ? " (test)" : ""}`
+      : "Signed out";
+  }, () => { status.textContent = "Signed out"; });
+  return h("div", { class: "zg-row" }, status, settingsButton("Manage…", "zerogen.account"));
+}
+
 app.registerExtension({
   name: "zerogen.comfy-nodes",
+  settings: [
+    { id: "ZeroGen.Account", category: ["ZeroGen", "ZeroGen", "Account"], name: "Account", type: () => accountSetting(), defaultValue: "", sortOrder: 2 },
+    { id: "ZeroGen.Settings", category: ["ZeroGen", "ZeroGen", "Settings"], name: "Settings", type: () => settingsButton("Open…", "zerogen.settings"), defaultValue: "", sortOrder: 1 },
+  ],
   commands: [
     { id: "zerogen.account", label: "ZeroGen: Account", icon: "pi pi-user", function: () => openAccount() },
     { id: "zerogen.settings", label: "ZeroGen: Settings", icon: "pi pi-cog", function: () => openSettings() },
