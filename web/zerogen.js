@@ -300,7 +300,7 @@ async function openSettings() {
       h("button", { class: "zg-btn primary", onclick: save }, "Save"),
       h("button", { class: "zg-btn", onclick: () => openAccount() }, "Account…"),
       h("button", { class: "zg-btn", onclick: () => dialog.close() }, "Close")),
-    h("div", { class: "zg-muted" }, "These settings are yours on this ComfyUI server, for this API address."));
+    h("div", { class: "zg-muted" }, "These settings are local to this ComfyUI server."));
 }
 
 app.registerExtension({
