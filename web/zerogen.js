@@ -50,6 +50,8 @@ const CSS = `
 .zg-input{background:#141416;border:1px solid #44444c;color:#eee;border-radius:8px;padding:8px 10px;font-size:13.5px;flex:1;min-width:0}
 .zg-pill{border-radius:999px;padding:2px 9px;font-size:11.5px;font-weight:700}
 .zg-pill.test{background:#e0a526;color:#1b1400}.zg-pill.live{background:#2f9e6f;color:#04150d}
+.zg-pick{text-align:left;cursor:pointer;width:100%;flex:none}
+.zg-pick:disabled{opacity:.5;cursor:default}
 .zg-kv{display:grid;grid-template-columns:110px 1fr;gap:6px 12px;align-items:center}
 .zg-kv>span:nth-child(odd){color:#9a9aa3}
 `;
@@ -115,12 +117,42 @@ function nativeDialog(title, body, ended, showBody, size) {
 function nativeMenu(rows, at, onPick) {
   const items = rows.map((row) => row && { content: String(row.text).replace(/</g, "‹"), disabled: !!row.disabled, row });
   const event = new MouseEvent("click", { clientX: at.x, clientY: at.y });
-  return new LiteGraph.ContextMenu(items, {
+  // ComfyUI 1.41's filter box reads the active canvas, which is unset until the canvas is first
+  // used, so a menu opened from a dialog before then would have a filter that never takes focus.
+  const canvasClass = app.canvas?.constructor;
+  if (canvasClass && !canvasClass.active_canvas) canvasClass.active_canvas = app.canvas;
+  const menu = new LiteGraph.ContextMenu(items, {
     event,
     className: "dark",
     scale: Math.max(1, app.canvas?.ds?.scale ?? 1),
     callback(item) { return item?.row && !item.row.disabled ? onPick(item.row, this) === true : false; },
   });
+  if (at.inDialog) liftOverDialog(menu.root);
+  return menu;
+}
+
+// A menu opened from a pack dialog sits above it and takes the pointer, which a modal dialog
+// otherwise keeps from everything outside it; ComfyUI 1.41 pins the menu's z-index with
+// !important. ComfyUI 1.61's dialog also closes on a press or focus outside it and pulls focus
+// back in, so the menu's own presses and focus stop at the menu.
+function liftOverDialog(root) {
+  root.style.setProperty("z-index", "100000", "important");
+  root.style.setProperty("pointer-events", "auto", "important");
+  for (const type of ["pointerdown", "focusin"]) root.addEventListener(type, (e) => e.stopPropagation());
+  const keepFocus = (e) => { if (root.contains(e.relatedTarget)) e.stopPropagation(); };
+  document.addEventListener("focusout", keepFocus, true);
+  const closed = new MutationObserver(() => {
+    if (root.isConnected) return;
+    document.removeEventListener("focusout", keepFocus, true);
+    closed.disconnect();
+  });
+  closed.observe(root.parentNode ?? document.body, { childList: true });
+}
+
+// Where a menu opened from a control in a pack dialog goes: under the control.
+function pointUnder(control) {
+  const rect = control.getBoundingClientRect();
+  return { x: rect.left, y: rect.bottom, inDialog: true };
 }
 
 // Where a button's menu opens: at the click, which ComfyUI passes to a button's callback, or
@@ -269,20 +301,61 @@ async function openSettings() {
     on_cancel: h("select", { class: "zg-input" },
       h("option", { value: "cancel", selected: settings.on_cancel === "cancel" }, "Cancel the ZeroGen run"),
       h("option", { value: "finish", selected: settings.on_cancel === "finish" }, "Let it finish in ZeroGen")),
-    project: text(settings.project, "Default: the organization's (or the sandbox)"),
-    folder: text(settings.folder, "Default: Unfiled"),
+    project: h("button", { class: "zg-input zg-pick", type: "button" }),
+    folder: h("button", { class: "zg-input zg-pick", type: "button" }),
     inputs_folder: text(settings.inputs_folder, "Blank: Unfiled"),
   };
+  // The default project and folder are picked by name and saved by ID.
+  const chosen = { project: settings.project ?? "", folder: settings.folder ?? "" };
+  const names = new Map();
+  const shown = () => {
+    fields.project.textContent = chosen.project ? names.get(chosen.project) ?? chosen.project : "Default: the organization's (or the sandbox)";
+    fields.folder.textContent = chosen.folder ? names.get(chosen.folder) ?? chosen.folder : "Unfiled";
+    fields.folder.disabled = !chosen.project;
+  };
+  // The folders listed for the inputs folder: the chosen project's, else the organization's
+  // default project's.
+  const listedProject = async () => chosen.project || (await loadProjects()).find((p) => p.default)?.id || "";
+  fields.project.onclick = (e) => openProjectPicker(pointUnder(e.currentTarget), (row) => {
+    if (row.value !== chosen.project) chosen.folder = "";
+    chosen.project = row.value;
+    if (row.value) names.set(row.value, row.name);
+    shown();
+  });
+  fields.folder.onclick = (e) => openFolderPicker(chosen.project, pointUnder(e.currentTarget), (row) => {
+    chosen.folder = row.id;
+    if (row.id) names.set(row.id, row.value);
+    shown();
+  }, "Unfiled");
+  const inputsPicker = h("button", { class: "zg-btn", type: "button", onclick: async (e) => {
+    const at = pointUnder(e.currentTarget);
+    let project = "";
+    try { project = await listedProject(); } catch { /* the menu says why */ }
+    openFolderPicker(project, at, (row) => { fields.inputs_folder.value = row.value; }, "Unfiled");
+  } }, "Pick…");
+  shown();
+  if (chosen.project) {
+    loadProjects().then((projects) => {
+      const found = projects.find((p) => p.id === chosen.project);
+      if (found) { names.set(found.id, found.name); shown(); }
+    }).catch(() => {});
+  }
+  if (chosen.folder) {
+    call(`/zerogen/folders?project=${encodeURIComponent(chosen.project)}`).then((answer) => {
+      const found = answer.folders?.find((f) => f.id === chosen.folder);
+      if (found) { names.set(found.id, found.path); shown(); }
+    }).catch(() => {});
+  }
   const message = h("div", { class: "zg-muted" });
-  const row = (label, name, hint) => [h("label", {}, label), h("div", {}, fields[name], hint ? h("div", { class: "zg-muted" }, hint) : null)];
+  const row = (label, name, hint, control = fields[name]) => [h("label", {}, label), h("div", {}, control, hint ? h("div", { class: "zg-muted" }, hint) : null)];
   const save = async () => {
     const value = (name) => fields[name].value.trim();
     try {
       await call("/zerogen/settings", {
         cap_usd: { image: Number(value("cap_usd.image")), video: Number(value("cap_usd.video")) },
         on_cancel: value("on_cancel"),
-        project: value("project") || null,
-        folder: value("folder") || null,
+        project: chosen.project || null,
+        folder: chosen.folder || null,
         inputs_folder: value("inputs_folder") || null,
       });
       accountChanged();
@@ -298,9 +371,9 @@ async function openSettings() {
       ...row("Image cap, USD", "cap_usd.image", `Default $${defaults.cap_usd.image.toFixed(2)} per run. Every ZeroGen Image run is capped by this.`),
       ...row("Video cap, USD", "cap_usd.video", `Default $${defaults.cap_usd.video.toFixed(2)} per run. Every ZeroGen Video run is capped by this.`),
       ...row("ComfyUI's Cancel", "on_cancel", "Outputs a provider already finished are kept and charged either way."),
-      ...row("Default project ID", "project", "Where results go when a node names none, such as from scripts."),
-      ...row("Default folder ID", "folder", null),
-      ...row("Inputs folder", "inputs_folder", `Local media a run node uploads is filed here, in the run's project. Default "${defaults.inputs_folder}". The test sandbox has no folders.`)),
+      ...row("Default project", "project", "Where results go when a node names none, such as from scripts."),
+      ...row("Default folder", "folder", "In the default project."),
+      ...row("Inputs folder", "inputs_folder", `Local media a run node uploads is filed here, in the run's project. Default "${defaults.inputs_folder}". The test sandbox has no folders.`, h("div", { class: "zg-row" }, fields.inputs_folder, inputsPicker))),
     message,
     h("div", { class: "zg-row" },
       h("button", { class: "zg-btn primary", onclick: save }, "Save"),
@@ -438,30 +511,37 @@ function setValue(node, widget, value) {
   refreshLabels();
 }
 
-// "Default project" first, then the projects by name, the sandbox tagged.
-async function openProjectPicker(node, widget, at) {
+// "Default project" first, then the projects by name, the sandbox tagged. `pick` gets the row:
+// `value` is the project's ID, `name` its name.
+async function openProjectPicker(at, pick) {
   const rows = await menuRows(async () => [
     { text: "Default project", value: "" },
-    ...(await loadProjects(true)).map((p) => ({ text: `${p.name}${p.sandbox ? " (test sandbox)" : ""}`, value: p.id })),
+    ...(await loadProjects(true)).map((p) => ({ text: `${p.name}${p.sandbox ? " (test sandbox)" : ""}`, value: p.id, name: p.name })),
   ]);
-  nativeMenu(rows, at, (row) => (row.account ? openAccount() : setValue(node, widget, row.value)));
+  nativeMenu(rows, at, (row) => (row.account ? openAccount() : pick(row)));
 }
 
-// The project's folders by path. A new path is typed into the widget; the node makes it.
-async function openFolderPicker(node, widget, projectName, at) {
-  const projectWidget = node.widgets?.find((w) => w.name === projectName);
-  const wired = node.inputs?.some((input) => input.name === projectName && input.link != null);
-  const project = wired ? "" : String(projectWidget?.value ?? "").trim();
+// The folders of `project` by path; blank lists the default project's (the settings', else the
+// organization's). `none` is the first row. `pick` gets the row: `value` is the path, `id` the
+// folder's ID. A new path is typed instead; whoever files into it makes it.
+async function openFolderPicker(project, at, pick, none = "No folder") {
   const rows = await menuRows(async () => {
     const answer = await call(`/zerogen/folders?project=${encodeURIComponent(project)}`);
     if (answer.sandbox) return [{ text: "Your test sandbox has no folders", disabled: true }];
     return [
-      { text: "No folder", value: "" },
-      ...answer.folders.map((f) => ({ text: f.path, value: f.path })),
-      answer.folders.length ? null : { text: "No folders yet: type a path in folder", disabled: true },
+      { text: none, value: "", id: "" },
+      ...answer.folders.map((f) => ({ text: f.path, value: f.path, id: f.id })),
+      answer.folders.length ? null : { text: "No folders yet: type a path", disabled: true },
     ].filter((row) => row !== null);
   });
-  nativeMenu(rows, at, (row) => (row.account ? openAccount() : setValue(node, widget, row.value)));
+  nativeMenu(rows, at, (row) => (row.account ? openAccount() : pick(row)));
+}
+
+// The project a node's folder picker lists: its project widget's, or blank (the default) when
+// that's wired or the node has none.
+function nodeProject(node, projectName) {
+  if (!projectName || node.inputs?.some((input) => input.name === projectName && input.link != null)) return "";
+  return String(node.widgets?.find((w) => w.name === projectName)?.value ?? "").trim();
 }
 
 const labelled = new Set();
@@ -479,13 +559,13 @@ function addLibraryPickers(nodeType, nodeData) {
     for (const name of projects) {
       const widget = this.widgets?.find((w) => w.name === name);
       if (!widget) continue;
-      const button = addButtonAfter(this, widget, "Pick project…", (v, c, n, p, event) => openProjectPicker(this, widget, menuPoint(this, button, event)));
+      const button = addButtonAfter(this, widget, "Pick project…", (v, c, n, p, event) => openProjectPicker(menuPoint(this, button, event), (row) => setValue(this, widget, row.value)));
       this.zerogenProjects.push({ widget, button });
     }
     for (const [name, projectName] of folders) {
       const widget = this.widgets?.find((w) => w.name === name);
       if (!widget) continue;
-      const button = addButtonAfter(this, widget, "Pick folder…", (v, c, n, p, event) => openFolderPicker(this, widget, projectName, menuPoint(this, button, event)));
+      const button = addButtonAfter(this, widget, "Pick folder…", (v, c, n, p, event) => openFolderPicker(nodeProject(this, projectName), menuPoint(this, button, event), (row) => setValue(this, widget, row.value)));
     }
     labelled.add(this);
     return result;
