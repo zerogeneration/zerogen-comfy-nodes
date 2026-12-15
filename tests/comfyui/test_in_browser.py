@@ -101,9 +101,15 @@ def context(browser: Any) -> Iterator[Any]:
 def page(comfy: Comfy, context: Any) -> Iterator[Any]:
     page = context.new_page()
     errors: list[str] = []
+    deprecations: list[dict[str, str]] = []
     page.on("pageerror", lambda error: errors.append(str(error)))
+    page.expose_function(
+        "zgDeprecated",
+        lambda message, stack: deprecations.append({"message": message, "stack": stack}),
+    )
     _open(page, comfy)
     page.zerogen_errors = errors
+    page.zerogen_deprecations = deprecations
     yield page
 
 
@@ -119,6 +125,15 @@ def _keep_evidence(request: pytest.FixtureRequest, context: Any) -> Iterator[Non
             context.pages[0].screenshot(path=str(Path(artifacts) / f"{request.node.name}.png"))
 
 
+# LiteGraph 1.61 warns once per message about a deprecated read; pass every one to the test,
+# with where it came from, so a pack read isn't hidden behind the same read elsewhere.
+DEPRECATIONS = """() => {
+  if (!Array.isArray(LiteGraph.onDeprecationWarning) || !window.zgDeprecated) return;
+  LiteGraph.alwaysRepeatWarnings = true;
+  LiteGraph.onDeprecationWarning.push((message) => window.zgDeprecated(message, new Error().stack));
+}"""
+
+
 def _open(page: Any, comfy: Comfy) -> None:
     page.goto(comfy.url, wait_until="domcontentloaded")
     page.wait_for_function("() => window.app?.graph && window.LiteGraph", timeout=120_000)
@@ -126,6 +141,7 @@ def _open(page: Any, comfy: Comfy) -> None:
         "() => LiteGraph.registered_node_types?.ZeroGenImage !== undefined", timeout=60_000
     )
     page.add_script_tag(content=HELPERS)
+    page.evaluate(DEPRECATIONS)
     _clear(page)
 
 
@@ -676,6 +692,150 @@ def test_save_to_library_keeps_the_workflow_named_from_the_front_end(
     assert OPENAI_KEY not in str(record["workflow"])
 
 
+PROJECTS = [
+    {"id": "proj_default", "name": "Default", "slug": "default", "default": True, "sandbox": False},
+    {"id": "proj_other", "name": "Other", "slug": "other", "default": False, "sandbox": False},
+    *(
+        {"id": f"proj_{n}", "name": n.title(), "slug": n, "default": False, "sandbox": False}
+        for n in ("alpha", "beta", "gamma")
+    ),
+]
+FOLDERS = [{"id": "fold_sh", "path": "SH010"}, {"id": "fold_rv", "path": "SH010/review"}]
+
+
+@pytest.fixture
+def library(page: Any) -> Iterator[list[str]]:
+    """A live organization's projects and folders, which the test credential's sandbox lacks;
+    yields the project each folder list was asked for."""
+    asked: list[str] = []
+
+    def folders(route: Any) -> None:
+        asked.append(route.request.url.partition("project=")[2])
+        body = {"project": PROJECTS[0], "sandbox": False, "folders": FOLDERS, "unnamed": 0}
+        route.fulfill(json=body)
+
+    page.route("**/zerogen/projects*", lambda r: r.fulfill(json={"projects": PROJECTS}))
+    page.route("**/zerogen/folders*", folders)
+    yield asked
+    page.unroute("**/zerogen/projects*")
+    page.unroute("**/zerogen/folders*")
+
+
+def _on_top(page: Any, entry: Any) -> bool:
+    """Whether a menu entry is what's under the pointer where it's drawn, over any dialog."""
+    box = entry.bounding_box()
+    return page.evaluate(
+        "([x, y]) => !!document.elementFromPoint(x, y)?.closest('.litecontextmenu')",
+        [box["x"] + 5, box["y"] + box["height"] / 2],
+    )
+
+
+@pytest.mark.parametrize("host", ["native", "overlay"])
+def test_the_settings_pick_the_default_project_and_folders(
+    page: Any, comfy: Comfy, library: list[str], host: str
+) -> None:
+    """The defaults are picked by name from menus over the dialog, and saved by ID."""
+    if host == "overlay":
+        page.evaluate(
+            "() => { const d = app.extensionManager.dialog; window.zgShow = d.showExtensionDialog;"
+            " d.showExtensionDialog = () => { throw new Error('off'); }; }"
+        )
+    try:
+        page.evaluate("() => app.extensionManager.command.execute('zerogen.settings')")
+        body = page.locator(".zg-body").last
+        body.locator(".zg-form").wait_for()
+        assert (page.locator(".zg-overlay").count() == 1) == (host == "overlay")
+        folder = body.get_by_role("button", name="Unfiled")
+        assert folder.is_disabled()
+        body.get_by_role("button", name="Default: the organization's (or the sandbox)").click()
+        assert _on_top(page, _entry(page, "^Other$"))
+        assert _entry(page, "^Default project$").count() == 1
+        # ComfyUI's filter box, past four rows, takes the typing over the dialog.
+        page.keyboard.type("oth")
+        page.wait_for_function(
+            "() => [...document.querySelectorAll('.litecontextmenu .litemenu-entry')]"
+            ".filter((e) => e.offsetParent).map((e) => e.textContent).join() === 'Other'"
+        )
+        _entry(page, "^Other$").click()
+        body.get_by_role("button", name="Other").wait_for()
+        folder.click()
+        _entry(page, "^Unfiled$").wait_for()
+        _entry(page, "^SH010/review$").click()
+        body.get_by_role("button", name="SH010/review").wait_for()
+        assert library[-1] == "proj_other"
+        body.get_by_role("button", name="Pick…").click()
+        _entry(page, "^SH010$").click()
+        assert body.locator("input[type=text]").last.input_value() == "SH010"
+        body.get_by_role("button", name="Save").click()
+        body.get_by_text("Saved.").wait_for()
+        with comfy.http() as http:
+            saved = http.get("/zerogen/settings").json()["settings"]
+        assert (saved["project"], saved["folder"], saved["inputs_folder"]) == (
+            "proj_other",
+            "fold_rv",
+            "SH010",
+        )
+        # Back to the organization's project: no folder, and the inputs folder lists its folders.
+        body.get_by_role("button", name="Other").click()
+        _entry(page, "^Default project$").click()
+        assert body.get_by_role("button", name="Unfiled").is_disabled()
+        body.get_by_role("button", name="Pick…").click()
+        _entry(page, "^SH010$").click()
+        assert library[-1] == "proj_default"
+        page.keyboard.press("Escape")
+        body.wait_for(state="detached")
+        assert not page.evaluate("() => app.canvas.read_only")  # no key reached ComfyUI's shortcuts
+    finally:
+        with comfy.http() as http:
+            http.post(
+                "/zerogen/settings",
+                json={"project": None, "folder": None, "inputs_folder": "ComfyUI inputs"},
+            )
+        if host == "overlay":
+            page.evaluate(
+                "() => { app.extensionManager.dialog.showExtensionDialog = window.zgShow;"
+                " document.querySelectorAll('.zg-overlay').forEach((o) => o.remove()); }"
+            )
+
+
+def test_organize_picks_a_folder_of_the_default_project(page: Any, library: list[str]) -> None:
+    _clear(page)
+    organize = _add(page, "ZeroGenOrganize", (80, 160))
+    _press_button(page, organize, "Pick folder…", _menu(page))
+    _entry(page, "^SH010/review$").click()
+    assert _value(page, organize, "folder") == "SH010/review"
+    assert library[-1] == ""  # the default project: the settings', else the organization's
+    _clear(page)
+
+
+def test_comfyui_s_settings_have_a_zerogen_section(page: Any, comfy: Comfy) -> None:
+    def section() -> Any:
+        page.evaluate("() => app.extensionManager.command.execute('Comfy.ShowSettingsDialog')")
+        dialog = page.locator("[role=dialog]").filter(has_text="Keybinding")
+        dialog.get_by_text("ZeroGen", exact=True).first.click()
+        return dialog
+
+    dialog = section()
+    dialog.get_by_text("Signed in to Stub Studio (test)").wait_for()
+    dialog.get_by_role("button", name="Open…").click()
+    page.locator(".zg-form").wait_for()
+    assert page.locator("[role=dialog]").filter(has_text="Keybinding").count() == 0
+    page.keyboard.press("Escape")
+    page.locator(".zg-form").wait_for(state="detached")
+    dialog = section()
+    dialog.get_by_role("button", name="Manage…").click()
+    page.locator(".zg-body").get_by_text("ZeroGen docs").wait_for()
+    page.keyboard.press("Escape")
+    page.locator(".zg-body").wait_for(state="detached")
+    with comfy.http() as http:
+        stored = http.get("/api/settings").json()
+    assert not [key for key in stored if key.startswith("ZeroGen")]
+
+
 def test_the_page_threw_nothing(page: Any) -> None:
     errors = [e for e in page.zerogen_errors if "zerogen" in e.lower()]
     assert errors == []
+    # No deprecated LiteGraph read (such as input.link) comes from the pack.
+    warned = page.zerogen_deprecations
+    ours = [w["message"] for w in warned if "zerogen-comfy-nodes" in w["stack"]]
+    assert ours == []
