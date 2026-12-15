@@ -772,7 +772,7 @@ async function openLabelsPicker(node, widget, at) {
 // unless its asset socket is wired, else the IDs from the node's last executed message.
 function knownAssets(graph, id) {
   const node = graph?.getNodeById(id);
-  const wired = node?.inputs?.some((input) => input.name === "asset" && input.link != null);
+  const wired = isWired(node, "asset");
   const picked = wired ? "" : String(node?.zerogenAssets?.[0]?.widget.value ?? "").trim();
   return picked ? [picked] : lastAssets.get(String(id));
 }
