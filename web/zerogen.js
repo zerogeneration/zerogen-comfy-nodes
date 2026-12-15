@@ -309,7 +309,7 @@ async function openSettings() {
   const chosen = { project: settings.project ?? "", folder: settings.folder ?? "" };
   const names = new Map();
   const shown = () => {
-    fields.project.textContent = chosen.project ? names.get(chosen.project) ?? chosen.project : "Default: the organization's (or the sandbox)";
+    fields.project.textContent = chosen.project ? names.get(chosen.project) ?? chosen.project : ORGANIZATION_DEFAULT;
     fields.folder.textContent = chosen.folder ? names.get(chosen.folder) ?? chosen.folder : "Unfiled";
     fields.folder.disabled = !chosen.project;
   };
@@ -321,7 +321,7 @@ async function openSettings() {
     chosen.project = row.value;
     if (row.value) names.set(row.value, row.name);
     shown();
-  });
+  }, ORGANIZATION_DEFAULT);
   fields.folder.onclick = (e) => openFolderPicker(chosen.project, pointUnder(e.currentTarget), (row) => {
     chosen.folder = row.id;
     if (row.id) names.set(row.id, row.value);
@@ -511,11 +511,14 @@ function setValue(node, widget, value) {
   refreshLabels();
 }
 
-// "Default project" first, then the projects by name, the sandbox tagged. `pick` gets the row:
-// `value` is the project's ID, `name` its name.
-async function openProjectPicker(at, pick) {
+// The settings' blank project: the organization's default project (a test credential's sandbox).
+const ORGANIZATION_DEFAULT = "Organization default";
+
+// `none` (blank: the default) first, then the projects by name, the sandbox tagged. `pick` gets
+// the row: `value` is the project's ID, `name` its name.
+async function openProjectPicker(at, pick, none = "Default project") {
   const rows = await menuRows(async () => [
-    { text: "Default project", value: "" },
+    { text: none, value: "" },
     ...(await loadProjects(true)).map((p) => ({ text: `${p.name}${p.sandbox ? " (test sandbox)" : ""}`, value: p.id, name: p.name })),
   ]);
   nativeMenu(rows, at, (row) => (row.account ? openAccount() : pick(row)));
