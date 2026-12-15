@@ -1031,7 +1031,7 @@ const FIELD_WIDGETS = ["aspect_ratio", "resolution", "count", "duration_seconds"
 // signed in): every widget stays as it is.
 function refreshFields(node) {
   const state = node.zerogenQuote;
-  const wired = node.inputs?.some((input) => input.name === "model_id" && input.link != null);
+  const wired = isWired(node, "model_id");
   const id = wired ? "" : String(node.widgets?.find((w) => w.name === "model_id")?.value ?? "").trim();
   const key = JSON.stringify([quoteEpoch, id]);
   if (key === state.fieldsKey) return;
