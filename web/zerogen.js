@@ -540,7 +540,7 @@ async function openFolderPicker(project, at, pick, none = "No folder") {
 // The project a node's folder picker lists: its project widget's, or blank (the default) when
 // that's wired or the node has none.
 function nodeProject(node, projectName) {
-  if (!projectName || node.inputs?.some((input) => input.name === projectName && input.link != null)) return "";
+  if (!projectName || isWired(node, projectName)) return "";
   return String(node.widgets?.find((w) => w.name === projectName)?.value ?? "").trim();
 }
 
@@ -646,8 +646,7 @@ function quoteValues(node) {
   const values = {};
   for (const name of QUOTE_VALUES) {
     const widget = node.widgets?.find((w) => w.name === name);
-    const wired = node.inputs?.some((input) => input.name === name && input.link != null);
-    if (wired) return null; // a wired value is known only when the node runs
+    if (isWired(node, name)) return null; // a wired value is known only when the node runs
     if (widget) values[name] = widget.value;
   }
   Object.assign(values, quoteInputs(node));
@@ -664,9 +663,9 @@ function quoteInputs(node) {
   const inputs = {};
   let pending = null;
   for (const role of QUOTE_ROLES) {
-    const slot = node.inputs?.find((input) => input.name === role);
-    if (slot?.link == null) continue;
-    const link = sourceLink(node.graph ?? app.graph, slot.link);
+    const into = inputLink(node, inputSlot(node, role));
+    if (!into) continue;
+    const link = sourceLink(node.graph ?? app.graph, into);
     if (link?.type !== ASSET_TYPE) { pending = "upload"; continue; }
     const ids = lastAssets.get(String(link.origin_id));
     if (ids?.length) inputs[role] = ids;
@@ -675,16 +674,29 @@ function quoteInputs(node) {
   return { inputs, pending };
 }
 
-// The link into a socket, followed back through any Reroute nodes to the node it comes from.
-function sourceLink(graph, id) {
-  let link = graph?.getLink?.(id) ?? graph?.links?.get?.(id) ?? graph?.links?.[id];
+// A link into a socket, followed back through any Reroute nodes to the node it comes from.
+function sourceLink(graph, link) {
   for (let hops = 0; link && hops < 16; hops += 1) {
-    const origin = graph.getNodeById(link.origin_id);
-    const next = origin?.type === "Reroute" ? origin.inputs?.[0]?.link : null;
-    if (next == null) return link;
-    link = graph.getLink?.(next) ?? graph.links?.get?.(next) ?? graph.links?.[next];
+    const origin = graph?.getNodeById(link.origin_id);
+    if (origin?.type !== "Reroute") return link;
+    link = inputLink(origin, 0);
   }
   return link;
+}
+
+// A node's inputs by name. ComfyUI 1.61 warns on reading `input.link`; isInputConnected and
+// getInputLink answer on 1.41 too.
+function inputSlot(node, name) {
+  return node?.inputs?.findIndex((input) => input.name === name) ?? -1;
+}
+
+function isWired(node, name) {
+  const slot = inputSlot(node, name);
+  return slot >= 0 && !!node.isInputConnected?.(slot);
+}
+
+function inputLink(node, slot) {
+  return slot >= 0 && node.isInputConnected?.(slot) ? node.getInputLink?.(slot) ?? null : null;
 }
 
 function keepAssets({ detail }) {
