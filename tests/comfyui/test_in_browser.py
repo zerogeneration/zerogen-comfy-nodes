@@ -750,7 +750,10 @@ def test_the_settings_pick_the_default_project_and_folders(
         body.get_by_role("button", name="Default: the organization's (or the sandbox)").click()
         assert _on_top(page, _entry(page, "^Other$"))
         assert _entry(page, "^Default project$").count() == 1
-        # ComfyUI's filter box, past four rows, takes the typing over the dialog.
+        # ComfyUI's filter box, past four rows, takes focus and the typing over the dialog.
+        page.wait_for_function(
+            "() => document.activeElement?.classList.contains('comfy-context-menu-filter')"
+        )
         page.keyboard.type("oth")
         page.wait_for_function(
             "() => [...document.querySelectorAll('.litecontextmenu .litemenu-entry')]"
