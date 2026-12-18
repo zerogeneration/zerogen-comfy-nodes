@@ -61,9 +61,11 @@ settings).
 - **Common settings.** `aspect_ratio`, `resolution`, `count` and `size` can be
   typed or wired; `auto` leaves a setting to the model. Each goes where the
   model takes it, and a setting the model doesn't take is disabled and not
-  sent. `size` is a width and height such as `1024x1024`; for a model that
-  lists its sizes, Pick size… picks one. `settings` takes any other request
-  field as JSON, such as `{"parameters": {"steps": 4}}`.
+  sent. `size` is a width and height such as `1024x1024`. For a model that
+  lists the values it takes, **Pick from the model's lists…** picks the
+  aspect ratio, resolution, duration, count or size from them. `settings`
+  takes any other request field as JSON, such as
+  `{"parameters": {"steps": 4}}`.
 - **Re-rolls.** `take` counts up after each queue, so each queue makes a
   new take. The same take reuses its result, even after a restart.
   For models that take a seed, `take` is the seed.
@@ -79,6 +81,13 @@ settings).
   land, and the nodes that take its `images` and `assets` don't run. Pick the
   results up from the Library later with ZeroGen Load Asset or Find Assets;
   ZeroGen Video has the same mode.
+
+## ZeroGen Video
+
+Runs a ZeroGen video model and returns its videos, which also land in your
+Library; otherwise it works like ZeroGen Image. `start_frame` and `end_frame`
+take the first and last frame, for models that start or end on an image, and
+`reference` takes images, a video, audio or Library assets.
 
 <img src="https://github.com/user-attachments/assets/ff3b7dc6-304b-4862-8778-8ecda075c6c8" alt="ZeroGen Video node running Happy Wan image-to-video at 16:9, 720p and 5 seconds from a wired start frame; its line reads succeeded, charged $0.50, above the video" width="400">
 
