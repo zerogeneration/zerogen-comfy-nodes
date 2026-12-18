@@ -1,5 +1,7 @@
 # ZeroGen Nodes
 
+https://github.com/user-attachments/assets/49db0780-e1e1-4fe2-98e1-2b7d44e1a83f
+
 ComfyUI custom nodes for [ZeroGen](https://zerogen.com): run ZeroGen models
 from a ComfyUI graph, load assets from your organization's shared Library, and
 save results back to it. Built on the [`zerogen`](https://pypi.org/project/zerogen/)
