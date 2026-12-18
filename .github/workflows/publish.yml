@@ -1,0 +1,21 @@
+name: Publish to the Comfy registry
+
+on:
+  push:
+    branches: [main]
+    paths: [pyproject.toml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    name: Publish
+    runs-on: ubuntu-latest
+    if: github.repository == 'zerogeneration/zerogen-comfy-nodes'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Comfy-Org/publish-node-action@v1
+        with:
+          personal_access_token: ${{ secrets.COMFY_REGISTRY_ACCESS_TOKEN }}
