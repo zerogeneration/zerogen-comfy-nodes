@@ -13,15 +13,23 @@ permissions:
 
 jobs:
   unit:
-    name: Unit tests (Python ${{ matrix.python }}, ${{ matrix.os }}, SDK ${{ matrix.sdk || 'newest' }})
+    name: Unit · ${{ matrix.os }} · Python ${{ matrix.python }} · SDK ${{ matrix.sdk || 'newest' }}
     runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.experimental == true }}
+    defaults:
+      run:
+        shell: bash
     strategy:
       fail-fast: false
       matrix:
         include:
           - { os: ubuntu-latest, python: "3.10", sdk: "0.6.0" }
+          - { os: ubuntu-latest, python: "3.11" }
+          - { os: ubuntu-latest, python: "3.12" }
           - { os: ubuntu-latest, python: "3.13" }
+          - { os: ubuntu-latest, python: "3.14", experimental: true }
           - { os: windows-latest, python: "3.13" }
+          - { os: macos-latest, python: "3.13" }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -30,20 +38,26 @@ jobs:
       - run: python -m pip install -r requirements.txt "pytest>=8.3" "ruff>=0.14" "aiohttp>=3.11.8" "numpy>=1.26" "pillow>=10" "tomli>=2; python_version < '3.11'"
       - if: matrix.sdk
         run: python -m pip install "zerogen==${{ matrix.sdk }}"
+      - run: python -m pip show zerogen | head -2
       - run: ruff check .
       - run: ruff format --check .
       - run: python -m pytest
 
   comfyui:
-    name: In ComfyUI ${{ matrix.comfyui }}
-    runs-on: ubuntu-latest
+    name: In ComfyUI ${{ matrix.comfyui }} · ${{ matrix.os }} · Python ${{ matrix.python }} · SDK ${{ matrix.sdk || 'newest' }}
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
     strategy:
       fail-fast: false
       matrix:
         include:
-          # The oldest ComfyUI the pack supports: pyproject.toml's requires-comfyui.
-          - { comfyui: v0.18.1, python: "3.12" }
-          - { comfyui: latest, python: "3.13" }
+          - { os: ubuntu-latest, comfyui: v0.18.1, python: "3.12", sdk: "0.6.0" }
+          - { os: ubuntu-latest, comfyui: v0.48.2, python: "3.13" }
+          - { os: ubuntu-latest, comfyui: latest, python: "3.13" }
+          - { os: windows-latest, comfyui: latest, python: "3.13" }
+          - { os: macos-latest, comfyui: latest, python: "3.13" }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -60,21 +74,24 @@ jobs:
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "ComfyUI $tag"
       - run: git clone --depth 1 --branch "${{ steps.release.outputs.tag }}" https://github.com/Comfy-Org/ComfyUI.git "$RUNNER_TEMP/ComfyUI"
-      - run: python -m pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cpu
+      - run: python -m pip install torch torchvision torchaudio ${{ runner.os != 'macOS' && '--index-url https://download.pytorch.org/whl/cpu' || '' }}
       - run: python -m pip install -r "$RUNNER_TEMP/ComfyUI/requirements.txt" -r requirements.txt "pytest>=8.3"
+      - if: matrix.sdk
+        run: python -m pip install "zerogen==${{ matrix.sdk }}"
+      - run: python -m pip show zerogen comfyui-frontend-package | grep -E '^(Name|Version)'
       - run: python -m pytest tests/comfyui -m comfyui
         env:
           COMFYUI_DIR: ${{ runner.temp }}/ComfyUI
 
   browser:
-    name: In the browser, ComfyUI ${{ matrix.name }}
+    name: In the browser, ComfyUI ${{ matrix.name }} · ubuntu-latest · Python ${{ matrix.python }} · SDK ${{ matrix.sdk || 'newest' }}
     runs-on: ubuntu-latest
     continue-on-error: ${{ matrix.comfyui == 'master' }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { name: v0.18.1, id: v0.18.1, comfyui: v0.18.1, python: "3.12", frontend: pinned }
+          - { name: v0.18.1, id: v0.18.1, comfyui: v0.18.1, python: "3.12", frontend: pinned, sdk: "0.6.0" }
           - { name: latest, id: latest, comfyui: latest, python: "3.13", frontend: pinned }
           - { name: latest with the newest front end, id: newest-frontend, comfyui: latest, python: "3.13", frontend: newest }
           - { name: master, id: master, comfyui: master, python: "3.13", frontend: pinned }
@@ -98,7 +115,9 @@ jobs:
       - run: python -m pip install -r "$RUNNER_TEMP/ComfyUI/requirements.txt" -r requirements.txt "pytest>=8.3" playwright
       - if: matrix.frontend == 'newest'
         run: python -m pip install --upgrade comfyui-frontend-package
-      - run: python -m pip show comfyui-frontend-package | head -2
+      - if: matrix.sdk
+        run: python -m pip install "zerogen==${{ matrix.sdk }}"
+      - run: python -m pip show zerogen comfyui-frontend-package | grep -E '^(Name|Version)'
       - run: python -m playwright install --with-deps chromium
       - run: python -m pytest tests/comfyui -m browser
         env:

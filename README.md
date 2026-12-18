@@ -164,8 +164,9 @@ server that the real SDK talks to. Start ComfyUI with
 
 `tests/comfyui` runs the pack inside a real ComfyUI. Set `COMFYUI_DIR` to a
 ComfyUI checkout whose requirements are installed in the same Python. CI runs
-it on the oldest ComfyUI the pack supports (`requires-comfyui` in
-`pyproject.toml`) and on the latest release.
+it on Linux with the oldest ComfyUI the pack supports (`requires-comfyui` in
+`pyproject.toml`) and the oldest SDK, on 0.48.2, and on the latest release, and
+on Windows and macOS with the latest release.
 
 `python -m pytest tests/comfyui -m browser` drives ComfyUI's own front end
 with Playwright on the same stub: install `playwright` and run
