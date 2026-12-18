@@ -13,13 +13,13 @@ permissions:
 
 jobs:
   unit:
-    name: Unit tests (Python ${{ matrix.python }}, ${{ matrix.os }})
+    name: Unit tests (Python ${{ matrix.python }}, ${{ matrix.os }}, SDK ${{ matrix.sdk || 'newest' }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-latest, python: "3.10" }
+          - { os: ubuntu-latest, python: "3.10", sdk: "0.6.1" }
           - { os: ubuntu-latest, python: "3.13" }
           - { os: windows-latest, python: "3.13" }
     steps:
@@ -28,6 +28,8 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - run: python -m pip install -r requirements.txt "pytest>=8.3" "ruff>=0.14" "aiohttp>=3.11.8" "numpy>=1.26" "pillow>=10" "tomli>=2; python_version < '3.11'"
+      - if: matrix.sdk
+        run: python -m pip install "zerogen==${{ matrix.sdk }}"
       - run: ruff check .
       - run: ruff format --check .
       - run: python -m pytest

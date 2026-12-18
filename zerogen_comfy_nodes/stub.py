@@ -1160,6 +1160,7 @@ class _Asset:
             "origin": self.origin,
             "mimeType": self.mime_type,
             "sizeBytes": len(self.data),
+            "sha256": self.sha256,
             "width": None,
             "height": None,
             "durationMs": 1000 if self.mime_type.startswith("video/") else None,

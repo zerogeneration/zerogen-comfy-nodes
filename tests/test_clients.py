@@ -35,7 +35,7 @@ def test_a_key_client_sends_the_key_and_names_the_pack(
             return (await client.me()).organization.id
 
     assert asyncio.run(main()) == "org_stub"
-    assert seen[0].startswith(USER_AGENT + " zerogen-python/0.6.")
+    assert seen[0].startswith(USER_AGENT + " zerogen-python/")
 
 
 def test_a_prompt_shares_one_client_and_closes_it_after_the_last_node(
