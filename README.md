@@ -99,6 +99,8 @@ ZeroGen node into `asset`.
 
 <img src="https://github.com/user-attachments/assets/a050ad6e-60df-4db9-a41a-398e1624f5f7" alt="ZeroGen Load Asset node with a Library asset picked by ID, showing the loaded image" width="428">
 
+<img src="https://github.com/user-attachments/assets/2bfdf2cb-777b-4d8e-9477-96bee3953454" alt="Pick a ZeroGen asset dialog: a grid of Library thumbnails searched for diner and filtered to images in the Default project, with the current asset selected and a favorite marked by a star" width="640">
+
 - **Outputs.** An image comes out as `image` and `mask` (one minus its
   alpha), a video as `video`, audio as `audio`; the outputs for other types
   are empty. `asset` passes the asset on by ID, and `name` and `prompt` are
