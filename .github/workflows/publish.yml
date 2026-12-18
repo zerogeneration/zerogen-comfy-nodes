@@ -12,6 +12,11 @@ jobs:
     runs-on: ubuntu-latest
     if: github.repository == 'zerogeneration/zerogen-comfy-nodes'
     steps:
-      - uses: Comfy-Org/publish-node-action@d2366e7abb6ab16f3bb03e3520ae25c8cf749bc9
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
         with:
-          personal_access_token: ${{ secrets.COMFY_REGISTRY_ACCESS_TOKEN }}
+          python-version: "3.12"
+      - run: python -m pip install -r .github/comfy-cli-requirements.txt
+      - run: comfy --skip-prompt --no-enable-telemetry node publish --token "$REGISTRY_TOKEN"
+        env:
+          REGISTRY_TOKEN: ${{ secrets.COMFY_REGISTRY_ACCESS_TOKEN }}
