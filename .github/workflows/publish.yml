@@ -15,7 +15,6 @@ jobs:
     runs-on: ubuntu-latest
     if: github.repository == 'zerogeneration/zerogen-comfy-nodes'
     steps:
-      - uses: actions/checkout@v4
-      - uses: Comfy-Org/publish-node-action@v1
+      - uses: Comfy-Org/publish-node-action@1.0.1
         with:
           personal_access_token: ${{ secrets.COMFY_REGISTRY_ACCESS_TOKEN }}
