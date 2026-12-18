@@ -13,7 +13,7 @@ Python SDK.
 
 Open **ZeroGen: Account** from ComfyUI's command palette, the Extensions menu
 or the ZeroGen button. Sign in with ZeroGen through a browser on any device,
-or paste an API key. Test mode runs on placeholder media and charges nothing.
+or paste an API key.
 
 Credentials stay on the ComfyUI server, in `user/__zerogen/<comfy user>/`,
 which ComfyUI never serves over HTTP. They're never in a widget, a workflow or
@@ -70,8 +70,8 @@ settings).
   new take. The same take reuses its result, even after a restart.
   For models that take a seed, `take` is the seed.
 - **Cost and progress.** The line at the bottom of the node shows the quote;
-  during and after a run, what the run is doing and what it cost. Test
-  credentials show "Test: no charge". The pack sets no cost cap of its own:
+  during and after a run, what the run is doing and what it cost. The pack
+  sets no cost cap of its own:
   your organization's approval policy and its project and organization spend
   limits bound what a key spends.
 - **Outputs.** `images`, the ZeroGen `assets`, and `run_info`: the run, how it
@@ -165,12 +165,16 @@ ComfyUI user has their own settings for each API address:
 | Setting | Default |
 | --- | --- |
 | ComfyUI's Cancel | cancels the ZeroGen run; or let it finish in ZeroGen |
-| Default project and folder | the organization's default project (a test credential's sandbox), Unfiled |
+| Default project and folder | the organization's default project, Unfiled |
 | Inputs folder | `ComfyUI inputs`, in the run's project, for local media a run node uploads; blank for Unfiled |
 
 The defaults are in `zerogen_comfy_nodes/settings.py`.
 
-## Development
+## Development and testing
+
+Test credentials, and the account panel's test sign-in, run on placeholder
+media and charge nothing; the node's line shows "Test: no charge". A test
+credential's default project is its sandbox.
 
 ```sh
 python -m pip install -r requirements.txt pytest ruff aiohttp numpy pillow
