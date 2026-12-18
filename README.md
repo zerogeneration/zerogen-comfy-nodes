@@ -7,9 +7,7 @@ from a ComfyUI graph, load assets from your organization's shared Library, and
 save results back to it. Built on the [`zerogen`](https://pypi.org/project/zerogen/)
 Python SDK.
 
-**Status:** in development; nothing is released yet. The design and its open
-decisions are in [docs/design.md](docs/design.md); read its 2026-12-01
-revision first.
+**Status:** on the Comfy registry: install with `comfy node install zerogen-comfy-nodes`, or from ComfyUI-Manager.
 
 ## Signing in
 
@@ -54,6 +52,8 @@ Runs a ZeroGen image model and returns its images. The outputs also land in
 your ZeroGen Library, in the node's project and folder (blank uses your
 settings).
 
+<img src="https://github.com/user-attachments/assets/d2c25350-a89e-4421-9173-a0f5215c0807" alt="ZeroGen Image node running Seedream 5.5 with a prompt and size 1424x800; its line reads succeeded, charged $0.04, landed in SH010/gen, above the generated image" width="400">
+
 - **Inputs by role.** `source`, `reference` and `mask` each take local media,
   which the node uploads into the run's project (filed under your inputs
   folder), or ZeroGen assets from another ZeroGen node. Each frame of an
@@ -80,11 +80,15 @@ settings).
   results up from the Library later with ZeroGen Load Asset or Find Assets;
   ZeroGen Video has the same mode.
 
+<img src="https://github.com/user-attachments/assets/ff3b7dc6-304b-4862-8778-8ecda075c6c8" alt="ZeroGen Video node running Happy Wan image-to-video at 16:9, 720p and 5 seconds from a wired start frame; its line reads succeeded, charged $0.50, above the video" width="400">
+
 ## ZeroGen Load Asset
 
 Loads an asset from your organization's Library. **Pick asset…** searches the
 Library by name, type, project and favorites; or wire one asset from another
 ZeroGen node into `asset`.
+
+<img src="https://github.com/user-attachments/assets/a050ad6e-60df-4db9-a41a-398e1624f5f7" alt="ZeroGen Load Asset node with a Library asset picked by ID, showing the loaded image" width="428">
 
 - **Outputs.** An image comes out as `image` and `mask` (one minus its
   alpha), a video as `video`, audio as `audio`; the outputs for other types
@@ -102,6 +106,8 @@ them), favorites, type, words in the name, and newest or oldest first.
 With `as_list` on, the next node runs once per asset; off, it gets them all
 at once, as a run node's references.
 
+<img src="https://github.com/user-attachments/assets/c5c5150c-54ca-42d1-809d-5c7e6fdf2bda" alt="ZeroGen Find Assets node filtered to the SH010/review folder, the approved label and images, newest first; it found 1 and feeds ZeroGen Load Asset, which shows the image" width="760">
+
 Find Assets searches on every queue. What's downstream runs again only when
 the assets found change; with a wired filter, it runs every queue. A folder
 or label that isn't there is an error: Find Assets never makes one.
@@ -114,6 +120,8 @@ frame of an image batch, and each audio clip, is its own asset, named
 `filename_prefix` and the file's hash. A video loaded from a file goes up as
 that file; anything else is encoded as an MP4. Uploads are free, and a file
 the project already has is reused rather than sent again.
+
+<img src="https://github.com/user-attachments/assets/0b6dc97a-6ecc-4ca1-856a-5afda8d4d11d" alt="ZeroGen Save to Library node saving an image to SH010/comps with the filename prefix lighthouse and the needs-review label; its line reads saved 1" width="428">
 
 - **Labels and favorite.** Label names must exist (owners and admins make
   them); a name that doesn't stops the save before anything is uploaded.
@@ -137,6 +145,8 @@ the project already has is reused rather than sent again.
 Adds labels, a folder (made if needed in each asset's project) and the
 favorite to the assets it's handed, then passes them on. It never removes a
 label, a folder or a favorite, and never makes a label.
+
+<img src="https://github.com/user-attachments/assets/78969e0e-805a-4cc7-871c-34d3a0be9d04" alt="ZeroGen Organize node adding the approved label, the SH010/review folder and the favorite; its line reads organized 1" width="408">
 
 ## Settings
 
