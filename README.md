@@ -7,7 +7,17 @@ from a ComfyUI graph, load assets from your organization's shared Library, and
 save results back to it. Built on the [`zerogen`](https://pypi.org/project/zerogen/)
 Python SDK.
 
-**Status:** on the Comfy registry: install with `comfy node install zerogen-comfy-nodes`, or from ComfyUI-Manager.
+## Installing
+
+Install with [comfy-cli](https://github.com/Comfy-Org/comfy-cli):
+
+```sh
+comfy node install zerogen-comfy-nodes --mode remote
+```
+
+`--mode remote` is needed while the pack waits for the Comfy registry's review;
+once that passes, `comfy node install zerogen-comfy-nodes` and ComfyUI-Manager
+work too.
 
 ## Signing in
 
