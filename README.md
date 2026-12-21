@@ -9,15 +9,19 @@ Python SDK.
 
 ## Installing
 
-Install with [comfy-cli](https://github.com/Comfy-Org/comfy-cli):
+Install from ComfyUI-Manager, or with
+[comfy-cli](https://github.com/Comfy-Org/comfy-cli):
+
+```sh
+comfy node install zerogen-comfy-nodes
+```
+
+If that fails with `Node 'zerogen-comfy-nodes@unknown' not found`, the Comfy
+registry hasn't approved the latest version yet. Install from GitHub instead:
 
 ```sh
 comfy node install zerogen-comfy-nodes --mode remote
 ```
-
-`--mode remote` is needed while the pack waits for the Comfy registry's review;
-once that passes, `comfy node install zerogen-comfy-nodes` and ComfyUI-Manager
-work too.
 
 ## Signing in
 
