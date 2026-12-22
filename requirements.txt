@@ -1,1 +1,1 @@
-zerogen>=0.8.0
+zerogen>=0.9.0

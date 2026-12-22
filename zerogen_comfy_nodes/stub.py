@@ -18,6 +18,9 @@ download as placeholders: a solid PNG in the requested aspect ratio for an image
 one-second MP4 (`VIDEO`) for a video model. `Prefer: wait` holds a response without blocking,
 so only async clients may read runs.
 
+An upload completes as `processing`, and the next read of it is `completed`, or `failed` with
+`upload_error`.
+
 The Library holds uploads and the outputs of ended runs, with names, labels and favorites to
 search and change. `add_asset` puts an asset there directly, and `LABELS` are the organizations'
 labels. An upload may declare what it was made from: a new file records the declaration as a run,
@@ -161,6 +164,8 @@ class StubApi:
     vendor won't stop does."""
     cancel_keeps: int = 0
     """Outputs a vendor had already finished when a run is stopped: they're kept and charged."""
+    upload_error: dict[str, Any] | None = None
+    """The `error` new uploads fail with while they process, or None to complete them."""
     preview_seconds: float = 300.0
     """How long an asset's preview URLs load, as the API's signed URLs."""
     calls: list[tuple[str, str]] = field(default_factory=list)
@@ -1215,28 +1220,30 @@ class _Upload:
     mime_type: str
     folder_id: str | None
     data: bytes | None = None
+    status: str = "upload_required"
     asset_id: str | None = None
+    error: dict[str, Any] | None = None
     filed: dict[str, Any] | None = None
     declaration: dict[str, Any] | None = None
     run_id: str | None = None
     """The run recording the declaration, when a new file was declared."""
 
     def to_json(self) -> dict[str, Any]:
-        ready = self.asset_id is not None
         return {
             "id": self.id,
             "projectId": self.project_id,
             "runId": self.run_id,
-            "status": "completed" if ready else "upload_required",
+            "status": self.status,
             "inputAssetId": self.asset_id,
             "upload": None
-            if ready
+            if self.status != "upload_required"
             else {
                 "method": "PUT",
                 "url": f"https://{STORAGE}/{self.id}?signature=stub",
                 "headers": {"Content-Type": self.mime_type},
                 "expiresAt": _iso(time.time() + 900),
             },
+            "error": self.error,
             "folder": self.filed,
         }
 
@@ -1413,6 +1420,7 @@ def _create_upload(stub: StubApi, request: httpx.Request) -> httpx.Response:
 
 
 def _ready(upload: _Upload, asset: _Asset) -> None:
+    upload.status = "completed"
     upload.asset_id = asset.id
     if upload.folder_id is not None:
         asset.folders.add(upload.folder_id)
@@ -1429,7 +1437,7 @@ def _put_bytes(stub: StubApi, request: httpx.Request) -> httpx.Response:
     return httpx.Response(200)
 
 
-def _complete_upload(stub: StubApi, request: httpx.Request) -> httpx.Response:
+def _upload_for(stub: StubApi, request: httpx.Request) -> _Upload | httpx.Response:
     who = stub._who(request)
     if isinstance(who, httpx.Response):
         return who
@@ -1437,7 +1445,14 @@ def _complete_upload(stub: StubApi, request: httpx.Request) -> httpx.Response:
     upload = stub.uploads.get(request.url.path.split("/")[3])
     if upload is None or upload.organization != organization:
         return _error(404, "not_found", "No such upload.")
-    if upload.asset_id is None:
+    return upload
+
+
+def _complete_upload(stub: StubApi, request: httpx.Request) -> httpx.Response:
+    upload = _upload_for(stub, request)
+    if isinstance(upload, httpx.Response):
+        return upload
+    if upload.status == "upload_required":
         data = upload.data
         if (
             data is None
@@ -1447,14 +1462,26 @@ def _complete_upload(stub: StubApi, request: httpx.Request) -> httpx.Response:
             return _error(
                 409, "invalid_state", "The uploaded bytes don't match sha256 and sizeBytes."
             )
+        upload.status = "processing"
+    return _json(upload.to_json(), 202 if upload.status == "processing" else 200)
+
+
+def _get_upload(stub: StubApi, request: httpx.Request) -> httpx.Response:
+    upload = _upload_for(stub, request)
+    if isinstance(upload, httpx.Response):
+        return upload
+    if upload.status == "processing" and stub.upload_error is not None:
+        upload.status, upload.error = "failed", stub.upload_error
+    elif upload.status == "processing":
+        assert upload.data is not None
         asset = _Asset(
             id=f"asset_{secrets.token_hex(8)}",
-            organization=organization,
+            organization=upload.organization,
             project_id=upload.project_id,
             sha256=upload.sha256,
             filename=upload.filename,
             mime_type=upload.mime_type,
-            data=data,
+            data=upload.data,
             sequence=stub._next(),
             declaration=upload.declaration,
         )
@@ -1726,6 +1753,7 @@ _PATTERNS: dict[tuple[str, re.Pattern[str]], Handler] = {
     ("GET", re.compile(r"/v1/runs/run_[0-9a-f]+")): _get_run,
     ("POST", re.compile(r"/v1/runs/run_[0-9a-f]+/cancel")): _cancel_run,
     ("POST", re.compile(r"/v1/uploads/upl_[0-9a-f]+/complete")): _complete_upload,
+    ("GET", re.compile(r"/v1/uploads/upl_[0-9a-f]+")): _get_upload,
     ("GET", re.compile(r"/v1/models/[a-z0-9][a-z0-9._/-]*")): _model_detail,
     ("GET", re.compile(r"/v1/projects/proj_[a-z0-9_]+")): _get_project,
     ("GET", re.compile(r"/v1/assets/asset_[0-9a-f_]+/download")): _asset_download,

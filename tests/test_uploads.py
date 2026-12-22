@@ -8,6 +8,7 @@ from typing import Any
 
 import numpy as np
 import pytest
+from zerogen import UploadFailedError
 
 from tests.support import TEST_KEY
 from zerogen_comfy_nodes import uploads as uploads_module
@@ -101,6 +102,36 @@ def test_live_inputs_are_filed_into_the_inputs_folder_and_deduped(
     assert again == first
     assert sum(1 for method, _ in stub.calls if method == "PUT") == puts  # no bytes resent
     assert len(stub.folders) == 1  # the folder is reused, not duplicated
+
+
+def test_an_input_is_used_only_once_it_finishes_processing(
+    factory: ClientFactory, credentials: CredentialStore, stub: StubApi
+) -> None:
+    credentials.store_api_key("default", LIVE_KEY)
+    (asset,) = upload(factory, frames(1))
+    (created,) = stub.uploads.values()
+    assert created.status == "completed" and created.asset_id == asset
+    # Completing answers `processing`, without an asset; reading the upload brings it.
+    assert stub.calls[-2:] == [
+        ("POST", f"/v1/uploads/{created.id}/complete"),
+        ("GET", f"/v1/uploads/{created.id}"),
+    ]
+
+
+def test_an_upload_that_fails_processing_says_why(
+    factory: ClientFactory, credentials: CredentialStore, stub: StubApi
+) -> None:
+    credentials.store_api_key("default", LIVE_KEY)
+    stub.upload_error = {
+        "code": "validation_failed",
+        "message": "The file isn't a readable image.",
+        "param": None,
+        "retryable": False,
+        "details": None,
+    }
+    with pytest.raises(UploadFailedError, match=r"The file isn't a readable image\."):
+        upload(factory, frames(1))
+    assert stub.assets == {}
 
 
 def test_inputs_go_to_the_runs_project_under_a_nested_folder(
